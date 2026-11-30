@@ -8,7 +8,8 @@ temporary copy -> DXF 2018; the client drawing is never changed) and makes each 
   - an added title, larger than any other text, in the engine's wording: plans 'ПЛАН КОТА +3,30' (the level Path 2
     found), facades 'ФАСАДА СЕВЕР/ЮГ/ИЗТОК/ЗАПАД' = the PLAN side they show (diagonal names turned with the plans'
     north), sections 'РАЗРЕЗ ...'.
-Then the engine can be run on the folder (--run).
+Then the engine can be run on the folder (--run), followed by tools/ee_handover.py (roof, chimneys, stairs, slab
+that the engine could not read from this drawing).
 
 Needs Path 2's setup for the project first (/build-3d up to its floors: areas.json, heights, sections.json, build.json).
 Usage: python tools/ee_export.py <project> [--run]   -> data/<project>/ee_input/*.dxf (+ EE_output with --run)
@@ -265,6 +266,11 @@ def main():
         print(r.stdout[-6000:])
         if r.returncode != 0:
             print(r.stderr[-3000:])
+            return
+        import ee_handover                                     # what the engine could not read: from Path 2
+        print('
+hand-over from Path 2:')
+        ee_handover.main(a.project)
 
 
 if __name__ == '__main__':
