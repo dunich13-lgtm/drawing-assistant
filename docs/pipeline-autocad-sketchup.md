@@ -161,5 +161,11 @@ Runs after `build_data.py`, adds its elements to `build.json` (re-runnable), ask
   the top floor's offset + k sheet steps (best overlap). Eave band = lowest long horizontal line pair above the top
   floor in the facades (median over all facades). If the roof outline is consistently wider than the facade eave
   lines (gutter line), it is inset to match the facades. Only the ring outside the top-floor walls is built.
-- Left out and reported: no roof plan, no eave band, canopies with no plan outline (e.g. Harmanli's steel canopy,
-  only in facades), cladding.
+- **Canopies:** a thin shape sticking out from a wall edge in a facade (side view) gives depth and levels; plan
+  posts / hangers along that wall (steel / canopy layers, dumped to `geometry_facade.tsv` even with role 'ignore')
+  give width and position, accepted only when the width matches a line at the canopy edge in the front facade.
+  Facade sides from the titles (север / north ...), plan north = +y. Sloping canopies are built flat at the mean.
+- **Cladding (ventilated facade):** only when `building_answers.json` has `cladding` (`sides: all`, `thickness_m`):
+  the drawings rarely mark where it goes. Ring of that thickness outside every floor at or above ground (outline gaps
+  up to 3 m bridged), cut in front of openings (kept under the sill and over the head).
+- Left out and reported: no roof plan, no eave band, a canopy without matching plan posts and front width.

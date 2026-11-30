@@ -7,7 +7,7 @@ import facade  # noqa: E402
 
 
 def wall_ring(view, x0, y0, x1, y1, t=0.25):
-    return {'view': view, 'kind': 'cell', 'outline': [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]],
+    return {'id': 'W', 'view': view, 'kind': 'cell', 'outline': [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]],
             'holes': [[[x0 + t, y0 + t], [x1 - t, y0 + t], [x1 - t, y1 - t], [x0 + t, y1 - t], [x0 + t, y0 + t]]]}
 
 
@@ -64,3 +64,21 @@ def test_side_profile_left_end_of_north_facade_is_east():
 def test_window_sill_between_walls_is_not_a_canopy():
     ents = [vline(5, 1.0, 7.6), vline(7, 1.0, 7.6), poly([(5, 2.0), (7, 2.0), (7, 2.1), (5, 2.1)], closed=True)]
     assert facade.side_profiles(NORTH, ents, 0.01) == []
+
+
+def test_cladding_is_cut_at_openings():
+    els = [wall_ring('V', 0, 0, 10, 8),
+           {'id': 'O1.lintel', 'view': 'V', 'kind': 'infill:window',
+            'outline': [[4, 0], [5.2, 0], [5.2, 0.25], [4, 0.25], [4, 0]], 'holes': []}]
+    order = [{'id': 'V', 'base': 0.0, 'top': 3.0}]
+    ops = [{'id': 'O1', 'view': 'V', 'sill': 0.9, 'head': 2.1}]
+    notes = []
+    out = facade.cladding({'thickness_m': 0.18, 'source': 'test'}, els, order, ops, notes)
+    full = [e for e in out if '.clad.' not in e['id']]
+    below = [e for e in out if e['id'].endswith('below1')]
+    above = [e for e in out if e['id'].endswith('above1')]
+    assert len(full) == 1 and full[0]['base'] == 0.0 and full[0]['top'] == 3.0
+    assert below[0]['top'] == 0.9 and above[0]['base'] == 2.1 and above[0]['top'] == 3.0
+    xs = [p[0] for p in below[0]['outline']]
+    assert abs(min(xs) - 4) < 1e-3 and abs(max(xs) - 5.2) < 1e-3      # only in front of the opening
+    assert 'cut at 1 openings' in notes[0]

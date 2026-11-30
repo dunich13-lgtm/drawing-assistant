@@ -31,7 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOF_WORDS = re.compile(r'покрив|pokriv|roof|dach|tetto|techo|toit|cubierta', re.I)
 FACADE_WORDS = re.compile(r'фасад|fasad|facade|façade|elevation|ansicht|prospetto|alzado|изглед', re.I)
 MAT = {'roof': ['DWG roof', [150, 110, 95], None], 'eaves': ['DWG eaves', [235, 235, 230], None],
-       'canopy': ['DWG canopy', [170, 200, 215], None]}
+       'canopy': ['DWG canopy', [170, 200, 215], None], 'cladding': ['DWG cladding', [120, 125, 130], None]}
 # layers that may hold canopies / steel parts, dumped by the runner even when their role is 'ignore'
 CANOPY_LAYERS = re.compile(r'навес|naves|canopy|vordach|pensilina|marquesina|auvent|стомана|stahl|steel|acier|'
                            r'acciaio|метал|metal', re.I)
@@ -42,13 +42,14 @@ LEFT_SIDE = {'N': 'E', 'S': 'W', 'E': 'S', 'W': 'N'}
 RIGHT_SIDE = {'N': 'W', 'S': 'E', 'E': 'N', 'W': 'S'}
 
 
-def footprint(elements, view):
-    """Filled outer outline of a floor (walls + openings), courtyards and rooms included."""
+def footprint(elements, view, close=0.05):
+    """Filled outer outline of a floor (walls + openings), courtyards and rooms included. `close`: gaps in the outer
+    walls up to 2 x close are bridged (e.g. 1.5 -> 3 m, for the cladding outline)."""
     parts = [Polygon(e['outline'], e['holes']).buffer(0) for e in elements
              if e['view'] == view and e['kind'] != 'slab' and not e['kind'].startswith('object:facade')]
     if not parts:
         return Polygon()
-    u = unary_union(parts).buffer(0.05, join_style='mitre').buffer(-0.05, join_style='mitre')
+    u = unary_union(parts).buffer(close, join_style='mitre').buffer(-close, join_style='mitre')
     return unary_union([Polygon(p.exterior) for p in getattr(u, 'geoms', [u])])
 
 
@@ -262,6 +263,59 @@ def canopies(secs, ents, u, ar_views, bviews, els, order, notes):
     return out
 
 
+def opening_front(rect, reach):
+    """The strip in front of / behind an opening: its rectangle pushed `reach` m out on both wall faces."""
+    pts = list(rect.minimum_rotated_rectangle.exterior.coords)[:4]
+    e = [((pts[(i + 1) % 4][0] - pts[i][0]), (pts[(i + 1) % 4][1] - pts[i][1])) for i in range(4)]
+    i = min(range(4), key=lambda k: e[k][0] ** 2 + e[k][1] ** 2)          # a short edge = across the wall
+    L = (e[i][0] ** 2 + e[i][1] ** 2) ** 0.5 or 1
+    dx, dy = e[i][0] / L * reach, e[i][1] / L * reach
+    a, b_, c, d = pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4], pts[(i + 3) % 4]
+    return Polygon([(a[0] - dx, a[1] - dy), (b_[0] + dx, b_[1] + dy), (c[0] + dx, c[1] + dy), (d[0] - dx, d[1] - dy)])
+
+
+def cladding(cl, els, order, openings, notes):
+    """Ventilated facade / cladding layer of thickness t on the outside of every floor at or above ground
+    (base >= -0.10), floor to top of its walls; cut in front of openings (kept below the sill and above the head)."""
+    t = cl['thickness_m']
+    out = []
+    ops = collections.defaultdict(list)
+    for o in openings:
+        piece = next((e for e in els if e['id'].startswith(o['id'] + '.') and e['kind'].startswith('infill')), None)
+        if piece:
+            ops[o['view']].append((o, Polygon(piece['outline']).buffer(0)))
+    for v in order:
+        if v['base'] < -0.10:
+            continue
+        fp = footprint(els, v['id'], close=1.5)
+        if fp.is_empty:
+            continue
+        ring = fp.buffer(t, join_style='mitre').difference(fp)
+        fronts = []
+        for o, rect in ops[v['id']]:
+            f = opening_front(rect, t + 0.2).intersection(ring)
+            if f.area > 0.005:
+                fronts.append((o, f))
+        full = ring.difference(unary_union([f for _, f in fronts]).buffer(0.001)) if fronts else ring
+        src_b = f"{cl['source']}; on the outside of {v['id']}"
+        for i, p in enumerate(polys(full, 0.01)):
+            out.append(element(f"{v['id']}.clad{i + 1}", v['id'], 'cladding', MAT['cladding'], p, v['base'], v['top'],
+                               src_b, f"floor {v['base']:+.2f} to the top of the walls {v['top']:+.2f}"))
+        n_op = 0
+        for o, f in fronts:
+            for j, p in enumerate(polys(f, 0.005)):
+                if o.get('sill', 0) > 0.01:
+                    out.append(element(f"{v['id']}.clad.{o['id']}.below{j + 1}", v['id'], 'cladding', MAT['cladding'], p,
+                                       v['base'], v['base'] + o['sill'], src_b, f"under opening {o['id']} (sill {o['sill']:.2f})"))
+                if v['base'] + o['head'] < v['top'] - 0.01:
+                    out.append(element(f"{v['id']}.clad.{o['id']}.above{j + 1}", v['id'], 'cladding', MAT['cladding'], p,
+                                       v['base'] + o['head'], v['top'], src_b, f"over opening {o['id']} (head {o['head']:.2f})"))
+            n_op += 1
+        notes.append(f"cladding on {v['id']}: {t:.2f} m outside the walls, {ring.area / t:.0f} m of facade, "
+                     f"cut at {n_op} openings")
+    return out
+
+
 def main(project):
     pdir = os.path.join(ROOT, 'data', project)
     J = lambda n: json.load(open(os.path.join(pdir, n), encoding='utf-8'))
@@ -352,6 +406,14 @@ def main(project):
     fpath = os.path.join(pdir, 'geometry_facade.tsv')
     extra = geom.load(fpath) if os.path.exists(fpath) else []
     out += canopies(secs, ents + extra, u, ar['views'], views, els, order, notes)
+
+    # 4. cladding (ventilated facade): only where the user said so - the plans and facades don't mark it
+    bans_p = os.path.join(pdir, 'building_answers.json')
+    cl = (json.load(open(bans_p, encoding='utf-8')) if os.path.exists(bans_p) else {}).get('cladding')
+    opath = os.path.join(pdir, 'openings.json')
+    if cl and cl.get('sides') == 'all':
+        ops = json.load(open(opath, encoding='utf-8'))['openings'] if os.path.exists(opath) else []
+        out += cladding(cl, els, order, ops, notes)
 
     b['elements'] = els + out
     b['counts']['facade'] = len(out)
