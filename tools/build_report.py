@@ -38,7 +38,6 @@ def main(project, verify=None):
            '- not saved: the SketchUp model is only saved when you ask', '',
            '## Assumptions to confirm',
            *[f"- {v['id']} ({v['title']}): placed by footprint overlap — check it sits right on the floor below" for v in b['views'] if v.get('check')],
-           '- attic height 3.60 m runs to the roof level; the real attic walls end under the sloping roof (roof spec later)',
            f"- openings: {b['counts'].get('infill_pieces', 0)} sill/lintel pieces from typical heights confirmed for this project "
            f"(data/{project}/openings_answers.json); balcony doors to the floor are not told apart from windows yet",
            f"- window/door objects: {b['counts'].get('window_door_parts', 0)} parts (window = frame + glass, door = frame + "
@@ -49,7 +48,7 @@ def main(project, verify=None):
              ['- stairs: built from the plan drawings (see stairs.json); "PLEASE CHECK" where steps were added past the drawn end']),
            f"- slabs: {b['counts'].get('slabs', 0)}, thickness confirmed or measured in the sections, top at each floor level; "
            'walls still run floor-to-floor (they overlap the slab above by its thickness)',
-           f"- facade elements: {b['counts'].get('facade', 0)} (roofs over lower parts, eaves overhang, canopies, cladding)" +
+           f"- facade elements: {b['counts'].get('facade', 0)} (roofs: sloping / flat / over lower parts, eaves, chimneys, gutters, downpipes, canopies, cladding, sill boards)" +
            ''.join(f'\n  - {n}' for n in b.get('facade_notes', []))]
     out = os.path.join(pdir, 'build_report.md')
     open(out, 'w', encoding='utf-8').write('\n'.join(md) + '\n')

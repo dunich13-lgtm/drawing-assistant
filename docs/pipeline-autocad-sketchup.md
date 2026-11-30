@@ -168,4 +168,18 @@ Runs after `build_data.py`, adds its elements to `build.json` (re-runnable), ask
 - **Cladding (ventilated facade):** only when `building_answers.json` has `cladding` (`sides: all`, `thickness_m`):
   the drawings rarely mark where it goes. Ring of that thickness outside every floor at or above ground (outline gaps
   up to 3 m bridged), cut in front of openings (kept under the sill and over the head).
+- **Sloping roof (NIN-16):** pitch, roof edge and ridge levels from the sloping lines in the facades (median over
+  all facades); uniform-pitch roof shell (0.25 m) over the eave outline, flat at the ridge. Height inwards measured
+  like a roof grows (mitred inward offsets: sharp valleys, hips); faces = merged roof planes, triangulated, crease
+  cells refined to 12.5 cm. Top-floor elements end under it; pieces above the roof surface are dropped.
+  Chimneys: rectangles in the roof plan, top = most common vertical top above the ridge in the facades.
+  No roof plan: flat roof slab at the section level mark 0.05-0.8 m under the top of the walls (parapet above).
+- **Gutters / downpipes (NIN-17):** gutter-layer lines in the facades (plans rarely show them). Gutter = long line
+  pair at the eave, as wide as it runs past the eave line. Downpipes = vertical line pairs reaching the eave
+  (spacing = diameter); facade x mapped to the plan through the eave line (= roof outline), against the outer wall.
+- **Window sill boards:** every window with a sill, top at the sill, 4 cm past the outer face / cladding, 3 cm thick
+  (typical sizes, assumed - reported).
+- **Cladding as per detail:** the section view titled 'вентилируема фасада' is dumped with its surroundings
+  (`detail_cladding.tsv`); wall face -> insulation/membrane -> air gap -> panel measured from the layer lines;
+  built as insulation + panel layers with the air gap empty.
 - Left out and reported: no roof plan, no eave band, a canopy without matching plan posts and front width.

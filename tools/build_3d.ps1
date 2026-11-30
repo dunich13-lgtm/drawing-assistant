@@ -82,6 +82,12 @@ if ($profile -eq 'building') {
     if ($fl -and ($Refresh -or -not (Test-Path (Join-Path $data 'geometry_facade.tsv')))) {
         & (Join-Path $root 'tools\acad\acad_geo_dump.ps1') -Project $Project -Layers ($fl -split '\|') -Name facade
     }
+    # ventilated-facade detail: dump the drawing around it, the build-up (insulation / air / panel) is measured there
+    $dw = & $py (Join-Path $root 'tools\facade.py') $Project --detail-window
+    if ($dw -and ($Refresh -or -not (Test-Path (Join-Path $data 'detail_cladding.tsv')))) {
+        $w = $dw -split ' '
+        & (Join-Path $root 'tools\acad\acad_window_geom.ps1') -X0 $w[0] -X1 $w[1] -Y0 $w[2] -Y1 $w[3] -Out "$Project\detail_cladding" | Select-Object -Last 1
+    }
     Run @($py, (Join-Path $root 'tools\facade.py'), $Project)
 }
 if ($check) { Write-Output "NOTE: placement of $check was found by footprint only - please check it in SketchUp (build_data.py --confirm-placement $check)" }

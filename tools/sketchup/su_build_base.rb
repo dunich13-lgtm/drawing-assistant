@@ -60,6 +60,42 @@ module SuBuild
       g
     end
 
+    # A solid from 3D faces (each a list of [x, y, z] in metres), e.g. roof planes + the flat underside, as its own
+    # group. A face SketchUp rejects as not planar is split into triangles. Returns the group, or nil and a note.
+    def solid(ents, faces, tag: nil, mat: nil, name: nil)
+      g = ents.add_group
+      g.name = name if name
+      made = 0
+      faces.each do |f|
+        pts = clean(f.map { |p| [p[0], p[1], p[2]] }).map { |p| Geom::Point3d.new(p[0].to_f.m, p[1].to_f.m, p[2].to_f.m) }
+        next if pts.size < 3
+        begin
+          g.entities.add_face(pts) and made += 1
+        rescue ArgumentError
+          (1...pts.size - 1).each do |i|                      # not planar: fan of triangles
+            begin
+              g.entities.add_face(pts[0], pts[i], pts[i + 1]) and made += 1
+            rescue ArgumentError
+              nil
+            end
+          end
+        end
+      end
+      return (g.erase!; note("no faces for #{name}")) if made.zero?
+      # grid / triangle edges inside one roof plane: hidden (soft + smooth); real ridges and hips stay visible
+      g.entities.grep(Sketchup::Edge).each do |ed|
+        fs = ed.faces
+        next unless fs.size == 2
+        if fs[0].normal.angle_between(fs[1].normal) < 12.degrees || fs[0].normal.angle_between(fs[1].normal) > 168.degrees
+          ed.soft = true
+          ed.smooth = true
+        end
+      end
+      g.layer = self.tag(tag) if tag
+      g.material = self.material(*mat) if mat
+      g
+    end
+
     # drop the closing point and consecutive duplicates (SketchUp rejects zero-length edges)
     def clean(path)
       pts = []

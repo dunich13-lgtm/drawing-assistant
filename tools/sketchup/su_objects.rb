@@ -31,10 +31,14 @@ module SuObjects
           g
         end
         # an element may carry its own tag and material (window frames, glass, door leaves); else one per layer
-        g = b.extrude(vg.entities, e['outline'], e['base'], e['top'] - e['base'],
-                      tag: e['tag'] || "DWG #{e['layer']}",
-                      mat: e['mat'] || ["DWG #{e['layer']}", colour[e['layer']]],
-                      name: "#{e['id']} #{e['layer']}", holes: e['holes'])
+        tag = e['tag'] || "DWG #{e['layer']}"
+        mat = e['mat'] || ["DWG #{e['layer']}", colour[e['layer']]]
+        g = if e['faces']        # 3D faces (sloping roofs); else an extruded outline
+              b.solid(vg.entities, e['faces'], tag: tag, mat: mat, name: "#{e['id']} #{e['layer']}")
+            else
+              b.extrude(vg.entities, e['outline'], e['base'], e['top'] - e['base'], tag: tag, mat: mat,
+                        name: "#{e['id']} #{e['layer']}", holes: e['holes'])
+            end
         g ? b.count(:built) : b.count(:failed)
       end
       b.count(:views, groups.size)

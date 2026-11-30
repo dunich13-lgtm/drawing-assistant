@@ -5,7 +5,10 @@
 2. Eaves overhang: the roof outline comes from the roof plan (a plan view titled roof / покрив / Dach ...,
    its elevation linework); it is placed over the building by the same sheet step as the floor plans. The eave band
    (bottom / top) is measured in the facades: the long horizontal line pair just above the top storey's floor.
-   Only the ring outside the top storey's walls is built; the sloping roof is a later step.
+   Only the ring outside the top storey's walls is built.
+   Sloping roof (NIN-16): pitch, edge and ridge levels from the roof lines in the facades; a uniform-pitch roof shell
+   over the eave outline (flat at the ridge); top-floor elements are cut to end under it. No roof plan: flat roof
+   slab at the level mark just under the top of the walls (parapet above).
 3. Canopies: a thin shape sticking out from a wall edge in a facade gives depth and levels (side view); plan
    posts / hangers along that wall give width and position, accepted only when the width matches a line in the
    facade of that side (front view). Facade sides come from the titles (север / north / ...), plan north = +y.
@@ -15,6 +18,7 @@ Usage: python tools/facade.py <project>   (re-runnable: replaces its own element
 """
 import collections
 import json
+import math
 import os
 import re
 import statistics
@@ -31,7 +35,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOF_WORDS = re.compile(r'покрив|pokriv|roof|dach|tetto|techo|toit|cubierta', re.I)
 FACADE_WORDS = re.compile(r'фасад|fasad|facade|façade|elevation|ansicht|prospetto|alzado|изглед', re.I)
 MAT = {'roof': ['DWG roof', [150, 110, 95], None], 'eaves': ['DWG eaves', [235, 235, 230], None],
-       'canopy': ['DWG canopy', [170, 200, 215], None], 'cladding': ['DWG cladding', [120, 125, 130], None]}
+       'canopy': ['DWG canopy', [170, 200, 215], None], 'cladding': ['DWG cladding', [120, 125, 130], None],
+       'gutter': ['DWG gutter', [95, 95, 100], None], 'sill': ['DWG window sill', [70, 72, 78], None],
+       'insulation': ['DWG insulation', [225, 205, 120], None]}
 # layers that may hold canopies / steel parts, dumped by the runner even when their role is 'ignore'
 CANOPY_LAYERS = re.compile(r'навес|naves|canopy|vordach|pensilina|marquesina|auvent|стомана|stahl|steel|acier|'
                            r'acciaio|метал|metal', re.I)
@@ -274,10 +280,19 @@ def opening_front(rect, reach):
     return Polygon([(a[0] - dx, a[1] - dy), (b_[0] + dx, b_[1] + dy), (c[0] + dx, c[1] + dy), (d[0] - dx, d[1] - dy)])
 
 
-def cladding(cl, els, order, openings, notes):
-    """Ventilated facade / cladding layer of thickness t on the outside of every floor at or above ground
-    (base >= -0.10), floor to top of its walls; cut in front of openings (kept below the sill and above the head)."""
-    t = cl['thickness_m']
+def cladding(cl, els, order, openings, notes, buildup=None):
+    """Ventilated facade / cladding on the outside of every floor at or above ground (base >= -0.10), floor to top of
+    its walls; cut in front of openings (kept below the sill and above the head). With a build-up measured in the
+    detail: insulation from the wall face, an empty air gap, then the panel; else one layer of cl['thickness_m']."""
+    if buildup:
+        layers = [('insulation', 0.0, buildup['insulation'], MAT['insulation']),
+                  ('panel', buildup['insulation'] + buildup['air'], buildup['total'], MAT['cladding'])]
+        t = buildup['total']
+        src = f"{buildup['source']}: insulation {buildup['insulation']:.3f}, air {buildup['air']:.3f}, panel "               f"{buildup['panel']:.3f} m; sides: {cl['source'].split(';')[-1].strip()}"
+    else:
+        t = cl['thickness_m']
+        layers = [('', 0.0, t, MAT['cladding'])]
+        src = cl['source']
     out = []
     ops = collections.defaultdict(list)
     for o in openings:
@@ -290,30 +305,472 @@ def cladding(cl, els, order, openings, notes):
         fp = footprint(els, v['id'], close=1.5)
         if fp.is_empty:
             continue
-        ring = fp.buffer(t, join_style='mitre').difference(fp)
-        fronts = []
-        for o, rect in ops[v['id']]:
-            f = opening_front(rect, t + 0.2).intersection(ring)
-            if f.area > 0.005:
-                fronts.append((o, f))
-        full = ring.difference(unary_union([f for _, f in fronts]).buffer(0.001)) if fronts else ring
-        src_b = f"{cl['source']}; on the outside of {v['id']}"
-        for i, p in enumerate(polys(full, 0.01)):
-            out.append(element(f"{v['id']}.clad{i + 1}", v['id'], 'cladding', MAT['cladding'], p, v['base'], v['top'],
-                               src_b, f"floor {v['base']:+.2f} to the top of the walls {v['top']:+.2f}"))
-        n_op = 0
-        for o, f in fronts:
-            for j, p in enumerate(polys(f, 0.005)):
-                if o.get('sill', 0) > 0.01:
-                    out.append(element(f"{v['id']}.clad.{o['id']}.below{j + 1}", v['id'], 'cladding', MAT['cladding'], p,
-                                       v['base'], v['base'] + o['sill'], src_b, f"under opening {o['id']} (sill {o['sill']:.2f})"))
-                if v['base'] + o['head'] < v['top'] - 0.01:
-                    out.append(element(f"{v['id']}.clad.{o['id']}.above{j + 1}", v['id'], 'cladding', MAT['cladding'], p,
-                                       v['base'] + o['head'], v['top'], src_b, f"over opening {o['id']} (head {o['head']:.2f})"))
-            n_op += 1
-        notes.append(f"cladding on {v['id']}: {t:.2f} m outside the walls, {ring.area / t:.0f} m of facade, "
-                     f"cut at {n_op} openings")
+        n_op = set()
+        for lname, d0, d1, mat in layers:
+            inner = fp.buffer(d0, join_style='mitre') if d0 else fp
+            ring = fp.buffer(d1, join_style='mitre').difference(inner)
+            tag = f'.{lname}' if lname else ''
+            fronts = []
+            for o, rect in ops[v['id']]:
+                f = opening_front(rect, t + 0.2).intersection(ring)
+                if f.area > 0.0005:
+                    fronts.append((o, f))
+                    n_op.add(o['id'])
+            full = ring.difference(unary_union([f for _, f in fronts]).buffer(0.001)) if fronts else ring
+            src_b = f"{src}; on the outside of {v['id']}"
+            for i, p in enumerate(polys(full, 0.001)):
+                out.append(element(f"{v['id']}.clad{tag}{i + 1}", v['id'], 'cladding', mat, p, v['base'], v['top'],
+                                   src_b, f"floor {v['base']:+.2f} to the top of the walls {v['top']:+.2f}"))
+            for o, f in fronts:
+                for j, p in enumerate(polys(f, 0.0005)):
+                    if o.get('sill', 0) > 0.01:
+                        out.append(element(f"{v['id']}.clad{tag}.{o['id']}.below{j + 1}", v['id'], 'cladding', mat, p,
+                                           v['base'], v['base'] + o['sill'], src_b, f"under opening {o['id']} (sill {o['sill']:.2f})"))
+                    if v['base'] + o['head'] < v['top'] - 0.01:
+                        out.append(element(f"{v['id']}.clad{tag}.{o['id']}.above{j + 1}", v['id'], 'cladding', mat, p,
+                                           v['base'] + o['head'], v['top'], src_b, f"over opening {o['id']} (head {o['head']:.2f})"))
+        notes.append(f"cladding on {v['id']}: {t:.2f} m outside the walls"
+                     + (f" (insulation {layers[0][2]:.3f} + air {buildup['air']:.3f} + panel {buildup['panel']:.3f} m, "
+                        f"from the detail)" if buildup else '') + f", cut at {len(n_op)} openings")
     return out
+
+
+def roof_slope(secs, ents, u, eave_top):
+    """Sloping roof in the facades: straight lines rising from the eave (lower end <= 0.3 m above the eave band top)
+    over at least 2 m. Returns (edge level, ridge level, rise per metre, facades) as medians, or None."""
+    found = []
+    for s in secs:
+        if not FACADE_WORDS.search(s['title']) or 'drawing_bbox_m' not in s:
+            continue
+        x0, y0, x1, y1 = s['drawing_bbox_m']
+        lv = lambda y: (y - s['zero_y_m']) / s['scale']
+        for ax, ay, bx, by in lines_m(ents, u):
+            if not (x0 - 0.5 <= min(ax, bx) and max(ax, bx) <= x1 + 0.5):
+                continue
+            (lx, ly), (hx, hy) = sorted([(ax, lv(ay)), (bx, lv(by))], key=lambda p: p[1])
+            run, rise = abs(hx - lx) * s['scale'], hy - ly
+            if run >= 2.0 and 0.3 <= rise and eave_top - 0.05 <= ly <= eave_top + 0.3:
+                found.append((round(ly, 2), round(hy, 2), rise / run, s['id']))
+    if not found:
+        return None
+    ridge = collections.Counter(f[1] for f in found).most_common(1)[0][0]
+    main_ = [f for f in found if abs(f[1] - ridge) < 0.02]
+    return (statistics.median(f[0] for f in main_), ridge, statistics.median(f[2] for f in main_),
+            sorted({f[3] for f in main_}))
+
+
+def roof_height(poly, k, edge, ridge, band=0.25):
+    """Uniform-pitch roof over `poly`: edge level on the outline, rising k per metre inwards, flat at the ridge.
+    Distance inwards is measured like a roof grows: mitred inward offsets of the outline (sharp valleys at inner
+    corners, hips at outer corners), interpolated inside each 0.25 m band."""
+    from shapely.geometry import Point
+    from shapely.prepared import prep
+    tmax = (ridge - edge) / k
+    levels, offs = [], []
+    t_ = 0.0
+    while t_ <= tmax + band:
+        o = poly.buffer(-t_, join_style='mitre') if t_ else poly
+        if o.is_empty:
+            break
+        levels.append(t_); offs.append((prep(o), o.boundary))
+        t_ += band
+    def z(x, y):
+        pt = Point(x, y)
+        lo, hi = 0, len(levels) - 1          # largest offset level that still contains the point
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if offs[mid][0].covers(pt):
+                lo = mid
+            else:
+                hi = mid - 1
+        d = levels[lo] + offs[lo][1].distance(pt)
+        return min(edge + k * d, ridge)
+    return z
+
+
+def roof_faces(poly, z, thick, step=0.5, depth=2):
+    """Faces of a roof shell (all triangles, so SketchUp never has to split a face itself): the top surface sampled on
+    a grid of cells clipped to the outline. A cell that lies in one roof plane joins that plane; a cell across a
+    hip / valley / ridge is split in four, down to `depth` times (0.5 m -> 12.5 cm), then triangulated. Each plane is
+    merged and triangulated (constrained Delaunay). The same surface `thick` lower underneath, and the edge band."""
+    import shapely
+    from shapely.geometry import box
+    x0, y0, x1, y1 = poly.bounds
+    planes, loose, zs = collections.defaultdict(list), [], []
+
+    def plane_of(top):
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = top[0], top[1], top[2]
+        det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+        if abs(det) < 1e-12:
+            return None
+        a_ = ((bz - az) * (cy - ay) - (cz - az) * (by - ay)) / det
+        b_ = ((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / det
+        c_ = az - a_ * ax - b_ * ay
+        return (a_, b_, c_) if all(abs(a_ * x + b_ * y + c_ - h) < 0.002 for x, y, h in top) else None
+
+    def cell(bx0, by0, size, d):
+        c = box(bx0, by0, bx0 + size, by0 + size).intersection(poly)
+        for p in polys(c, 1e-8):
+            pts = list(p.exterior.coords)[:-1]
+            top = [(x, y, z(x, y)) for x, y in pts]
+            zs.extend(h for _, _, h in top)
+            pl = plane_of(top)
+            if pl is None and d < depth:
+                h = size / 2
+                for ox, oy in ((0, 0), (h, 0), (0, h), (h, h)):
+                    sub = box(bx0 + ox, by0 + oy, bx0 + ox + h, by0 + oy + h).intersection(p)
+                    if not sub.is_empty:
+                        cell(bx0 + ox, by0 + oy, h, d + 1)
+                return
+            if pl is None:
+                pl = plane_of(top[:3]) or (0.0, 0.0, top[0][2])
+                loose.append(top)
+                continue
+            # key in local coordinates (around the roof's corner): far from the origin a tiny slope difference
+            # would otherwise move the plane by metres
+            c_loc = pl[2] + pl[0] * x0 + pl[1] * y0
+            planes[(round(pl[0], 3), round(pl[1], 3), round(c_loc / 0.01))].append((p, pl))
+
+    nx, ny = int((x1 - x0) / step) + 1, int((y1 - y0) / step) + 1
+    for i in range(nx):
+        for j in range(ny):
+            cell(x0 + i * step, y0 + j * step, step, 0)
+    faces = []
+
+    def add(tri):
+        faces.append([(round(x, 4), round(y, 4), round(h, 4)) for x, y, h in tri])
+        faces.append([(round(x, 4), round(y, 4), round(h - thick, 4)) for x, y, h in reversed(tri)])
+
+    for cells in planes.values():
+        a_, b_, c_ = cells[0][1]
+        merged = unary_union([c for c, _ in cells]).buffer(0).simplify(0.03)
+        for t in shapely.get_parts(shapely.constrained_delaunay_triangles(merged)):
+            cs = list(t.exterior.coords)[:-1]
+            add([(x, y, a_ * x + b_ * y + c_) for x, y in cs])
+    for top in loose:
+        for i in range(1, len(top) - 1):
+            add([top[0], top[i], top[i + 1]])
+    ring = list(poly.exterior.coords)
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        za, zb = z(ax, ay), z(bx, by)
+        faces.append([(ax, ay, round(za - thick, 4)), (bx, by, round(zb - thick, 4)), (bx, by, round(zb, 4)),
+                      (ax, ay, round(za, 4))])
+    return faces, min(zs) - thick, max(zs)
+
+
+def sloping_roof(roof, secs, ents, u, band, els, order, rv, notes, shift=(0.0, 0.0)):
+    """Roof shell over the placed roof outline; top-floor elements are cut to end under it."""
+    sl = roof_slope(secs, ents, u, band[1])
+    if not sl:
+        notes.append('roof: no sloping roof lines found in the facades - left out')
+        return []
+    edge, ridge, k, where = sl
+    thick = 0.25
+    z = roof_height(roof, k, edge, ridge)
+    out = []
+    storey = next((v for v in reversed(order) if v['base'] <= band[0]), order[-1])
+    for i, p in enumerate(polys(roof, 1.0)):
+        faces, zmin, zmax = roof_faces(p, z, thick)
+        e = element(f"{storey['id']}.roof_slope{i + 1}", storey['id'], 'roof_slope', MAT['roof'], p, zmin, zmax,
+                    f"roof edge {edge:+.2f} on the eave line, {thick:.2f} m roof build-up (assumed)",
+                    f"pitch {k:.3f} ({math.degrees(math.atan(k)):.1f} deg), flat at the ridge {ridge:+.2f}: measured in "
+                    f"the facades {', '.join(where)}; outline from roof plan {rv['id']}")
+        e['faces'] = faces
+        out.append(e)
+    # chimneys: small closed shapes in the roof plan, from under the roof up to the chimney top in the facades
+    tops = collections.Counter()
+    for s_ in secs:
+        if not FACADE_WORDS.search(s_['title']) or 'drawing_bbox_m' not in s_:
+            continue
+        fx0, fy0, fx1, fy1 = s_['drawing_bbox_m']
+        for ax, ay, bx, by in lines_m(ents, u):
+            if abs(ax - bx) < 0.003 and fx0 - 0.5 <= ax <= fx1 + 0.5:
+                hi_lv = (max(ay, by) - s_['zero_y_m']) / s_['scale']
+                if ridge + 0.1 < hi_lv < ridge + 3.0:
+                    tops[round(hi_lv, 2)] += 1
+    if tops:
+        ctop = tops.most_common(1)[0][0]
+        x0, y0, x1, y1 = rv['bbox_m']
+        n = 0
+        for lay, q in closed_rings(ents, u):
+            c = Polygon(q).buffer(0)
+            if not (0.15 <= c.area <= 4.0) or not all(x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1 for x, y in q):
+                continue
+            c = translate(c, *shift)
+            if not roof.contains(c.centroid) or any(c.equals_exact(o2, 0.02) for o2 in [Polygon(e['outline']) for e in out if 'chimney' in e['kind']]):
+                continue
+            if c.area / c.minimum_rotated_rectangle.area < 0.9:      # chimneys are rectangles
+                continue
+            base_c = min(z(x, y) for x, y in c.exterior.coords) - thick
+            if ctop <= base_c:
+                continue
+            n += 1
+            out.append(element(f"{storey['id']}.chimney{n}", storey['id'], 'chimney', MAT['eaves'], Polygon(c.exterior),
+                               base_c, ctop, f'from under the roof ({base_c:+.2f})',
+                               f"chimney top {ctop:+.2f} measured in the facades ({tops[ctop]} lines); outline from roof plan {rv['id']}"))
+        if n:
+            notes.append(f'chimneys: {n} from roof plan {rv["id"]}, top {ctop:+.2f} from the facades')
+    # elements of the floors under the roof end below its underside (lowest point over their outline)
+    cut = 0
+    for e in els:
+        if e['kind'] == 'slab' or e['view'] != storey['id']:
+            continue
+        under = min(z(x, y) for x, y in e['outline']) - thick
+        if under <= e['base'] + 0.02:
+            e['drop'] = True                       # lies above the roof surface: not built
+            continue
+        if e['top'] > under + 0.005:
+            e.setdefault('top_drawn', e['top'])
+            e['top'] = round(max(under, e['base'] + 0.05), 4)
+            e['height_source'] += f"; cut to {e['top']:+.2f} under the sloping roof"
+            cut += 1
+    notes.append(f"sloping roof: edge {edge:+.2f}, pitch {math.degrees(math.atan(k)):.1f} deg, ridge {ridge:+.2f} "
+                 f"(facades {', '.join(where)}); {cut} elements of {storey['id']} cut to end under it")
+    return out
+
+
+def flat_roof(secs, els, order, t, notes):
+    """No roof plan: flat roof slab on the top floor, its top at the highest level mark in the sections that lies
+    0.05..0.8 m under the top of the walls (sections before facades); the walls above it stay as parapets."""
+    top = order[-1]
+    marks = []
+    for s in secs:
+        sec_first = 0 if re.search(r'разрез|section|schnitt|sezione|corte|coupe', s['title'], re.I) else 1
+        for lv in s.get('levels', []):
+            if top['top'] - 0.8 <= lv <= top['top'] - 0.05:
+                marks.append((sec_first, -lv, s['id']))
+    if not marks or not t:
+        notes.append('flat roof: no roof level mark under the top of the walls - left out')
+        return []
+    _, neg, sid = min(marks)
+    lvl = -neg
+    fp = footprint(els, top['id'])
+    out = [element(f"{top['id']}.roof_flat{i + 1}", top['id'], 'roof', MAT['roof'], p, lvl - t, lvl,
+                   f'slab thickness {t} m (as the floor slabs)', f"roof level {lvl:+.2f} from {sid}; walls above it = parapet")
+           for i, p in enumerate(polys(fp, 2.0))]
+    notes.append(f"flat roof on {top['id']} at {lvl:+.2f} (level mark in {sid}), parapet to {top['top']:+.2f}")
+    return out
+
+
+GUTTER_LAYERS = re.compile(r'улу[кц]|uluk|gutter|rinne|grondai|canal[oó]n|goutti|водосточ|fallrohr|downpipe|drain', re.I)
+
+
+def facade_to_plan(o, roof, fx, fmin):
+    """Plan coordinate along the wall of facade side `o` for facade x `fx`; the facade's eave line starts at `fmin`
+    and the roof outline (`roof`) is the same eave line in plan. Viewer outside, plan north = +y."""
+    rx0, ry0, rx1, ry1 = roof.bounds
+    d = fx - fmin
+    return {'N': rx1 - d, 'S': rx0 + d, 'E': ry0 + d, 'W': ry1 - d}[o]
+
+
+def gutters_downpipes(secs, ents, u, roof, band, els, order, notes):
+    """Gutter along the eave and downpipes, from the gutter layer in the facades (plans rarely show them).
+    Gutter: the long horizontal gutter-layer line pair at the eave (levels), as wide as it runs past the eave line.
+    Downpipes: vertical gutter-layer line pairs (0.06-0.2 m apart = diameter) reaching up to the eave; placed along
+    the wall by mapping facade x through the eave line, against the outer wall face of the top full floor."""
+    gents = [e for e in ents if GUTTER_LAYERS.search(e['layer'])]
+    if not gents:
+        return []
+    out, lo_e = [], band[0]
+    gut_levels, gut_over, pipes = [], [], []
+    for s in secs:
+        o = orient(s['title'])
+        if not o or not FACADE_WORDS.search(s['title']) or 'drawing_bbox_m' not in s:
+            continue
+        x0, y0, x1, y1 = s['drawing_bbox_m']
+        lv = lambda y: (y - s['zero_y_m']) / s['scale']
+        inside = lambda x: x0 - 0.5 <= x <= x1 + 0.5
+        # this facade's eave line (any layer) gives the facade -> plan mapping
+        eave_x = [x for ax, ay, bx, by in lines_m(ents, u) if abs(ay - by) < 0.003 and inside(ax) and inside(bx)
+                  and abs(lv(ay) - lo_e) < 0.006 and abs(bx - ax) > 1 for x in (ax, bx)]
+        if not eave_x:
+            continue
+        fmin, fmax = min(eave_x), max(eave_x)
+        hs, vs = collections.Counter(), collections.defaultdict(list)
+        for ax, ay, bx, by in lines_m(gents, u):
+            if not (inside(ax) and inside(bx) and y0 - 4 <= min(ay, by) <= y1 + 0.5):
+                continue
+            if abs(ay - by) < 0.003 and abs(bx - ax) >= 0.9 * (fmax - fmin):
+                hs[round(lv(ay), 3)] = max(hs[round(lv(ay), 3)], abs(bx - ax))
+                gut_over.append(((max(ax, bx) - min(ax, bx)) - (fmax - fmin)) / 2)
+            elif abs(ax - bx) < 0.003 and abs(ay - by) > 0.5:
+                vs[round(ax, 3)].append((lv(min(ay, by)), lv(max(ay, by))))
+        near = sorted(lv_ for lv_ in hs if abs(lv_ - lo_e) <= 0.4)
+        if len(near) >= 2:
+            gut_levels.append((near[0], near[-1]))
+        xs = sorted(vs)
+        used = set()
+        for i, xa in enumerate(xs):
+            for xb in xs[i + 1:]:
+                if xb - xa > 0.2:
+                    break
+                if xb - xa < 0.06 or xa in used or xb in used:
+                    continue
+                spans = vs[xa] + vs[xb]
+                bot, top = min(a for a, _ in spans), max(b for _, b in spans)
+                if top < lo_e - 0.5:                     # does not reach the eave: not a downpipe
+                    continue
+                used |= {xa, xb}
+                pipes.append({'o': o, 'along': facade_to_plan(o, roof, (xa + xb) / 2, fmin), 'd': xb - xa,
+                              'bot': bot, 'top': top, 'facade': s['id']})
+    if gut_levels:
+        g0 = statistics.median(a for a, _ in gut_levels)
+        g1 = statistics.median(b for _, b in gut_levels)
+        overs = [g for g in gut_over if 0.02 <= g <= 0.3]          # lines just as long as the eave line say nothing
+        w = statistics.median(overs) if overs else 0.10
+        ring = roof.buffer(w, join_style='mitre').difference(roof)
+        storey = next((v for v in reversed(order) if v['base'] <= g0), order[-1])
+        for i, p in enumerate(polys(ring, 0.05)):
+            out.append(element(f"{storey['id']}.gutter{i + 1}", storey['id'], 'gutter', MAT['gutter'], p, g0, g1,
+                               f'gutter {g0:+.2f}..{g1:+.2f} from the gutter lines in {len(gut_levels)} facades',
+                               f'{w:.2f} m outside the eave line (the gutter runs that far past it in the facades)'))
+        notes.append(f'gutter along the eaves at {g0:+.2f}..{g1:+.2f}, {w:.2f} m wide')
+    # downpipes: same plan position seen in two copies of a facade -> one pipe
+    from shapely.geometry import LineString, Point
+    top_full = next((v for v in reversed(order) if v['top'] <= lo_e + 0.05), order[-1])
+    fp = footprint(els, top_full['id'])
+    seen, n = [], 0
+    for p in sorted(pipes, key=lambda p: (p['o'], p['along'])):
+        if any(q['o'] == p['o'] and abs(q['along'] - p['along']) < 0.05 for q in seen):
+            continue
+        seen.append(p)
+        bx0, by0, bx1, by1 = fp.bounds
+        if p['o'] in ('N', 'S'):
+            ln = LineString([(p['along'], by0 - 5), (p['along'], by1 + 5)])
+        else:
+            ln = LineString([(bx0 - 5, p['along']), (bx1 + 5, p['along'])])
+        hit = fp.intersection(ln)
+        if hit.is_empty:
+            continue
+        cs = [c for g in getattr(hit, 'geoms', [hit]) for c in g.coords]
+        r = p['d'] / 2
+        face = {'N': max(c[1] for c in cs), 'S': min(c[1] for c in cs), 'E': max(c[0] for c in cs),
+                'W': min(c[0] for c in cs)}[p['o']]
+        off = {'N': 1, 'E': 1, 'S': -1, 'W': -1}[p['o']] * (r + 0.03)
+        cx, cy = (p['along'], face + off) if p['o'] in ('N', 'S') else (face + off, p['along'])
+        n += 1
+        circ = Point(cx, cy).buffer(r, quad_segs=3)
+        out.append(element(f"{top_full['id']}.downpipe{n}", top_full['id'], 'downpipe', MAT['gutter'], circ,
+                           p['bot'], p['top'], f"from {p['bot']:+.2f} (facade {p['facade']})",
+                           f"diameter {p['d']:.2f} m and top {p['top']:+.2f} from the facade {p['facade']}; along the "
+                           f"{p['o']} wall at the facade position mapped through the eave line"))
+    if n:
+        notes.append(f'downpipes: {n} from the facades (diameter {statistics.median(p["d"] for p in seen):.2f} m)')
+    return out
+
+
+SILL = {'over': 0.04, 'inside': 0.05, 'side': 0.03, 'thick': 0.03}   # typical outer sill board (assumed)
+
+
+def sill_boards(els, order, openings, clad_t, notes):
+    """Outer window sill board under every window with a sill: from just inside the opening to SILL['over'] past the
+    outer face (past the cladding when there is one), SILL['side'] wider each side, top at the window sill."""
+    from shapely.geometry import Point
+    out = []
+    fps = {v['id']: footprint(els, v['id'], close=1.5) for v in order}
+    base_of = {v['id']: v['base'] for v in order}
+    for o in openings:
+        if o.get('kind') != 'window' or o.get('sill', 0) <= 0.05 or o['view'] not in fps:
+            continue
+        piece = next((e for e in els if e['id'].startswith(o['id'] + '.') and e['kind'].startswith('infill')), None)
+        if not piece:
+            continue
+        rect = Polygon(piece['outline']).minimum_rotated_rectangle
+        pts = list(rect.exterior.coords)[:4]
+        edges = [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+        longs = sorted(edges, key=lambda e: -((e[1][0] - e[0][0]) ** 2 + (e[1][1] - e[0][1]) ** 2))[:2]
+        (a, b), (c, d) = longs
+        mid = lambda p, q: ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+        m1, m2 = mid(a, b), mid(c, d)
+        L = ((m2[0] - m1[0]) ** 2 + (m2[1] - m1[1]) ** 2) ** 0.5 or 1
+        n = ((m1[0] - m2[0]) / L, (m1[1] - m2[1]) / L)              # from the second long edge towards the first
+        fp = fps[o['view']]
+        test = lambda m, s_: fp.covers(Point(m[0] + s_ * n[0] * 0.15, m[1] + s_ * n[1] * 0.15))
+        if not test(m1, 1):
+            face, out_n = (a, b), n                                  # first long edge is the outer face
+        elif not test(m2, -1):
+            face, out_n = (c, d), (-n[0], -n[1])
+        else:
+            continue                                                 # inner wall: no outer sill
+        (fx0, fy0), (fx1, fy1) = face
+        ln = ((fx1 - fx0) ** 2 + (fy1 - fy0) ** 2) ** 0.5 or 1
+        t_ = ((fx1 - fx0) / ln * SILL['side'], (fy1 - fy0) / ln * SILL['side'])
+        p0, p1 = (fx0 - t_[0], fy0 - t_[1]), (fx1 + t_[0], fy1 + t_[1])
+        go, gi = clad_t + SILL['over'], SILL['inside']
+        poly = Polygon([(p0[0] - out_n[0] * gi, p0[1] - out_n[1] * gi), (p1[0] - out_n[0] * gi, p1[1] - out_n[1] * gi),
+                        (p1[0] + out_n[0] * go, p1[1] + out_n[1] * go), (p0[0] + out_n[0] * go, p0[1] + out_n[1] * go)])
+        poly = poly if poly.exterior.is_ccw else Polygon(list(poly.exterior.coords)[::-1])
+        top = base_of[o['view']] + o['sill']
+        out.append(element(f"{o['id']}.sill_board", o['view'], 'sill_board', MAT['sill'], poly, top - SILL['thick'], top,
+                           f"top at the window sill {o['sill']:.2f} ({o.get('sill_source', '')[:60]})",
+                           f"{SILL['over']:.2f} m past the outer face{' and the cladding' if clad_t else ''}, "
+                           f"{SILL['thick']:.2f} m thick (typical sizes, assumed)"))
+    if out:
+        notes.append(f"window sill boards: {len(out)} (typical {SILL['thick']:.2f} m thick, {SILL['over']:.2f} m past the "
+                     f"outer face{' and cladding' if clad_t else ''} - assumed sizes)")
+    return out
+
+
+VENT_WORDS = re.compile(r'вентилир|ventilat|hinterl[üu]ft|vorgeh[äa]ngt|rainscreen|ventilad|ventil[ée]e', re.I)
+INSUL_LAYERS = re.compile(r'изол|isol|insul|вата|vuna|wool|d[äa]mm|xps|eps|folij|фолио|membran', re.I)
+PANEL_LAYERS = re.compile(r'kamen(?!a)|камък|stone|panel|облицов|cladding|plate|hpl|ламарин|fibro', re.I)
+
+
+def detail_window(project):
+    """Drawing-unit window around the ventilated-facade detail (sections.json view titled 'вентилируема фасада'...)."""
+    pdir = os.path.join(ROOT, 'data', project)
+    u = json.load(open(os.path.join(pdir, 'areas.json'), encoding='utf-8'))['units_to_m']
+    for s_ in json.load(open(os.path.join(pdir, 'sections.json'), encoding='utf-8'))['views']:
+        if VENT_WORDS.search(s_['title']) and 'drawing_bbox_m' in s_:
+            x0, y0, x1, y1 = s_['drawing_bbox_m']
+            return [round(v / u) for v in (x0 - 3, x1 + 3, y0 - 3, y1 + 3)]
+    return None
+
+
+def detail_buildup(project, lm):
+    """Ventilated-facade build-up measured in the detail dump (data/<p>/detail_cladding.tsv, acad_window_geom format):
+    vertical lines on the wall, insulation/membrane and panel layers. Returns {'insulation', 'air', 'panel', 'total',
+    'source'} in metres, or None."""
+    pdir = os.path.join(ROOT, 'data', project)
+    path = os.path.join(pdir, 'detail_cladding.tsv')
+    if not os.path.exists(path):
+        return None
+    u = json.load(open(os.path.join(pdir, 'areas.json'), encoding='utf-8'))['units_to_m']
+    walls = {k for k, v in lm['layers'].items() if v['role'] == 'object'}
+    vert = collections.defaultdict(list)
+    for row in open(path, encoding='utf-8').read().splitlines():
+        r = row.split('\t')
+        if len(r) < 3 or r[0] not in ('L', 'P'):
+            continue
+        pts = []
+        for tok in r[2].split():
+            try:
+                pts.append(tuple(float(c) * u for c in tok.split(',')[:2]))
+            except ValueError:
+                pass
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            if abs(ax - bx) < 0.0005 and abs(ay - by) >= 0.3:
+                vert[r[1]].append(ax)
+    wall_x = sorted({round(x, 4) for k, xs in vert.items() if k in walls for x in xs})
+    ins_x = sorted({round(x, 4) for k, xs in vert.items() if INSUL_LAYERS.search(k) and k not in walls for x in xs})
+    pan_x = sorted({round(x, 4) for k, xs in vert.items() if PANEL_LAYERS.search(k) and not INSUL_LAYERS.search(k)
+                    for x in xs})
+    if not wall_x or not pan_x:
+        return None
+    # the outer side is where the panel lies; the wall face is the wall line nearest to it
+    side = 1 if statistics.mean(pan_x) > statistics.mean(wall_x) else -1
+    face = max(wall_x) if side > 0 else min(wall_x)
+    off = lambda x: side * (x - face)
+    pans = sorted(off(x) for x in pan_x if off(x) > 0)
+    if not pans:
+        return None
+    outer = pans[-1]
+    inner = max([p for p in pans[:-1] if outer - p <= 0.04] or [outer - 0.01])
+    ins = [off(x) for x in ins_x if 0 < off(x) < inner]
+    ins_out = max(ins) if ins else 0.0
+    return {'insulation': round(ins_out, 3), 'air': round(inner - ins_out, 3), 'panel': round(outer - inner, 3),
+            'total': round(outer, 3), 'source': 'measured in the ventilated-facade detail (wall face -> insulation/membrane '
+            '-> air gap -> panel)'}
 
 
 def main(project):
@@ -345,7 +802,10 @@ def main(project):
     roles = {k: v['role'] for k, v in lm['layers'].items()}
     gpath = os.path.join(pdir, 'geometry_opening_section_view.tsv')
     ents = [e for e in geom.load(gpath) if roles.get(e['layer']) == 'section_view'] if os.path.exists(gpath) else []
+    fpath = os.path.join(pdir, 'geometry_facade.tsv')
+    extra = geom.load(fpath) if os.path.exists(fpath) else []
     top = order[-1]
+    sloped = False
     roof_views = [v for v in ar['views'] if v['kind'] == 'plan' and v['id'] not in views
                   and any(ROOF_WORDS.search(t_['text']) for t_ in v['titles'][:1])]
     band = eave_band(secs, ents, u, top['base']) if ents else None
@@ -400,22 +860,37 @@ def main(project):
                                    f"{best[4]:+d} sheet steps from {top['id']}, {best[0]:.0%} of the top floor inside it; "
                                    f"only the part outside the walls of {storey['id']}"))
             notes.append(f"eaves: {sum(1 for e in out if 'eaves' in e['kind'])} ring(s) at {lo_:+.2f}..{hi_:+.2f} "
-                         f"from roof plan {rv['id']}; the sloping roof is not built yet")
+                         f"from roof plan {rv['id']}")
+            sr = sloping_roof(translate(roof, best[2], best[3]), secs, ents, u, band, els, order, rv, notes,
+                              shift=(best[2], best[3]))
+            out += sr
+            sloped = bool(sr)
+            out += gutters_downpipes(secs, ents + extra, u, translate(roof, best[2], best[3]), band, els, order, notes)
+    if not sloped:
+        out += flat_roof(secs, els, order, t, notes)
 
     # 3. canopies: side profile from one facade, width/position from plan posts, checked against the front facade
-    fpath = os.path.join(pdir, 'geometry_facade.tsv')
-    extra = geom.load(fpath) if os.path.exists(fpath) else []
     out += canopies(secs, ents + extra, u, ar['views'], views, els, order, notes)
 
     # 4. cladding (ventilated facade): only where the user said so - the plans and facades don't mark it
     bans_p = os.path.join(pdir, 'building_answers.json')
     cl = (json.load(open(bans_p, encoding='utf-8')) if os.path.exists(bans_p) else {}).get('cladding')
     opath = os.path.join(pdir, 'openings.json')
+    ops = json.load(open(opath, encoding='utf-8'))['openings'] if os.path.exists(opath) else []
     if cl and cl.get('sides') == 'all':
-        ops = json.load(open(opath, encoding='utf-8'))['openings'] if os.path.exists(opath) else []
-        out += cladding(cl, els, order, ops, notes)
+        bu = detail_buildup(project, lm)
+        out += cladding(cl, els, order, ops, notes, bu)
+        if bu:
+            cl = dict(cl, thickness_m=bu['total'])
 
-    b['elements'] = els + out
+    # 5. outer window sill boards
+    out += sill_boards([e for e in els if not e.get('drop')], order, ops,
+                       (cl or {}).get('thickness_m', 0) if (cl or {}).get('sides') == 'all' else 0, notes)
+
+    dropped = sum(1 for e in els if e.get('drop'))
+    if dropped:
+        notes.append(f'{dropped} elements lie above the roof surface and are not built')
+    b['elements'] = [e for e in els if not e.get('drop')] + out
     b['counts']['facade'] = len(out)
     b['counts']['elements'] = len(b['elements'])
     b['facade_notes'] = notes
@@ -432,11 +907,15 @@ def main(project):
 def candidate_layers(project):
     """Layers the runner dumps to geometry_facade.tsv (canopy / steel names, any role but object and opening)."""
     lm = json.load(open(os.path.join(ROOT, 'data', project, 'layermap.json'), encoding='utf-8'))
-    return [k for k, v in lm['layers'].items() if CANOPY_LAYERS.search(k) and v['role'] not in ('object', 'opening')]
+    return [k for k, v in lm['layers'].items() if (CANOPY_LAYERS.search(k) or GUTTER_LAYERS.search(k))
+            and v['role'] not in ('object', 'opening')]
 
 
 if __name__ == '__main__':
     if len(sys.argv) > 2 and sys.argv[2] == '--candidate-layers':
         print('|'.join(candidate_layers(sys.argv[1])))
+    elif len(sys.argv) > 2 and sys.argv[2] == '--detail-window':
+        w = detail_window(sys.argv[1])
+        print(' '.join(str(v) for v in w) if w else '')
     else:
         main(sys.argv[1])

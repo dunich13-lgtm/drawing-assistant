@@ -82,3 +82,29 @@ def test_cladding_is_cut_at_openings():
     xs = [p[0] for p in below[0]['outline']]
     assert abs(min(xs) - 4) < 1e-3 and abs(max(xs) - 5.2) < 1e-3      # only in front of the opening
     assert 'cut at 1 openings' in notes[0]
+
+
+def test_roof_height_uniform_pitch_flat_at_ridge():
+    from shapely.geometry import Polygon
+    z = facade.roof_height(Polygon([(0, 0), (20, 0), (20, 10), (0, 10)]), 0.5, 10.0, 12.0)
+    assert abs(z(0, 5) - 10.0) < 1e-9                    # on the eave line
+    assert abs(z(2, 5) - 11.0) < 1e-6                    # 2 m in: +1 m
+    assert abs(z(10, 5) - 12.0) < 1e-9                   # capped at the ridge
+
+
+def test_roof_faces_stay_between_underside_and_ridge():
+    from shapely.geometry import Polygon
+    poly = Polygon([(0, 0), (12, 0), (12, 6), (6, 6), (6, 12), (0, 12)])      # L-shape: a valley at the inner corner
+    z = facade.roof_height(poly, 0.5, 10.0, 11.5)
+    faces, zmin, zmax = facade.roof_faces(poly, z, 0.25)
+    pts = [p for f in faces for p in f]
+    assert abs(zmin - 9.75) < 1e-6 and abs(zmax - 11.5) < 1e-6
+    assert min(p[2] for p in pts) >= 9.75 - 1e-3 and max(p[2] for p in pts) <= 11.5 + 1e-3
+
+
+def test_facade_to_plan_mirrors_the_north_facade():
+    from shapely.geometry import Polygon
+    roof = Polygon([(100, 0), (140, 0), (140, 20), (100, 20)])
+    assert facade.facade_to_plan('N', roof, 3.0, 0.0) == 137.0      # north facade: left end = east
+    assert facade.facade_to_plan('S', roof, 3.0, 0.0) == 103.0
+    assert facade.facade_to_plan('W', roof, 3.0, 0.0) == 17.0       # west facade: left end = north
