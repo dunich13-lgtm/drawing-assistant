@@ -659,55 +659,82 @@ def gutters_downpipes(secs, ents, u, roof, band, els, order, notes):
     return out
 
 
-SILL = {'over': 0.04, 'inside': 0.05, 'side': 0.03, 'thick': 0.03}   # typical outer sill board (assumed)
+SILL = {'over': 0.04, 'thick': 0.03}     # typical outer sill board (assumed): past the outer face, thickness
 
 
-def sill_boards(els, order, openings, clad_t, notes):
-    """Outer window sill board under every window with a sill: from just inside the opening to SILL['over'] past the
-    outer face (past the cladding when there is one), SILL['side'] wider each side, top at the window sill."""
+def _halfplane(p0, n, far=50.0):
+    """Big square on the side of the line through p0 (perpendicular to n) that n points to."""
+    t = (-n[1], n[0])
+    return Polygon([(p0[0] + t[0] * far, p0[1] + t[1] * far), (p0[0] - t[0] * far, p0[1] - t[1] * far),
+                    (p0[0] - t[0] * far + n[0] * far, p0[1] - t[1] * far + n[1] * far),
+                    (p0[0] + t[0] * far + n[0] * far, p0[1] + t[1] * far + n[1] * far)])
+
+
+def sill_boards(els, order, openings, clad_t, notes, clad_out=()):
+    """Outer window sill board under every window with a sill: from the outer face of the window frame to
+    SILL['over'] past the outer wall face (past the cladding when there is one), its top right under the frame.
+    Under the board, outside the frame, the wall piece under the window and the cladding pieces under it are lowered
+    by the board thickness, so the board sits on them instead of inside them."""
     from shapely.geometry import Point
     out = []
     fps = {v['id']: footprint(els, v['id'], close=1.5) for v in order}
     base_of = {v['id']: v['base'] for v in order}
+    by_id = {e['id']: e for e in els}
+    th = SILL['thick']
     for o in openings:
         if o.get('kind') != 'window' or o.get('sill', 0) <= 0.05 or o['view'] not in fps:
             continue
-        piece = next((e for e in els if e['id'].startswith(o['id'] + '.') and e['kind'].startswith('infill')), None)
-        if not piece:
+        piece = by_id.get(o['id'] + '.sill')
+        frame = by_id.get(o['id'] + '.bottom')
+        if not piece or not frame:
             continue
         rect = Polygon(piece['outline']).minimum_rotated_rectangle
         pts = list(rect.exterior.coords)[:4]
         edges = [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
-        longs = sorted(edges, key=lambda e: -((e[1][0] - e[0][0]) ** 2 + (e[1][1] - e[0][1]) ** 2))[:2]
-        (a, b), (c, d) = longs
+        (a, b), (c, d) = sorted(edges, key=lambda e: -((e[1][0] - e[0][0]) ** 2 + (e[1][1] - e[0][1]) ** 2))[:2]
         mid = lambda p, q: ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
         m1, m2 = mid(a, b), mid(c, d)
         L = ((m2[0] - m1[0]) ** 2 + (m2[1] - m1[1]) ** 2) ** 0.5 or 1
-        n = ((m1[0] - m2[0]) / L, (m1[1] - m2[1]) / L)              # from the second long edge towards the first
+        n = ((m1[0] - m2[0]) / L, (m1[1] - m2[1]) / L)
         fp = fps[o['view']]
-        test = lambda m, s_: fp.covers(Point(m[0] + s_ * n[0] * 0.15, m[1] + s_ * n[1] * 0.15))
-        if not test(m1, 1):
-            face, out_n = (a, b), n                                  # first long edge is the outer face
-        elif not test(m2, -1):
-            face, out_n = (c, d), (-n[0], -n[1])
+        outside = lambda m, s_: not fp.covers(Point(m[0] + s_ * n[0] * 0.15, m[1] + s_ * n[1] * 0.15))
+        if outside(m1, 1):
+            face, on = (a, b), n
+        elif outside(m2, -1):
+            face, on = (c, d), (-n[0], -n[1])
         else:
             continue                                                 # inner wall: no outer sill
+        f0 = face[0]
+        dist = lambda p: (p[0] - f0[0]) * on[0] + (p[1] - f0[1]) * on[1]
+        frame_out = max(dist(p) for p in frame['outline'])          # frame outer face (negative: inside the wall)
+        top = round(frame['base'], 4)                               # right under the frame
+        fo = (f0[0] + on[0] * frame_out, f0[1] + on[1] * frame_out)
+        go = clad_t + SILL['over']
         (fx0, fy0), (fx1, fy1) = face
-        ln = ((fx1 - fx0) ** 2 + (fy1 - fy0) ** 2) ** 0.5 or 1
-        t_ = ((fx1 - fx0) / ln * SILL['side'], (fy1 - fy0) / ln * SILL['side'])
-        p0, p1 = (fx0 - t_[0], fy0 - t_[1]), (fx1 + t_[0], fy1 + t_[1])
-        go, gi = clad_t + SILL['over'], SILL['inside']
-        poly = Polygon([(p0[0] - out_n[0] * gi, p0[1] - out_n[1] * gi), (p1[0] - out_n[0] * gi, p1[1] - out_n[1] * gi),
-                        (p1[0] + out_n[0] * go, p1[1] + out_n[1] * go), (p0[0] + out_n[0] * go, p0[1] + out_n[1] * go)])
+        P = lambda x, y, k: (x + on[0] * k, y + on[1] * k)
+        poly = Polygon([P(fx0, fy0, frame_out), P(fx1, fy1, frame_out), P(fx1, fy1, go), P(fx0, fy0, go)])
         poly = poly if poly.exterior.is_ccw else Polygon(list(poly.exterior.coords)[::-1])
-        top = base_of[o['view']] + o['sill']
-        out.append(element(f"{o['id']}.sill_board", o['view'], 'sill_board', MAT['sill'], poly, top - SILL['thick'], top,
-                           f"top at the window sill {o['sill']:.2f} ({o.get('sill_source', '')[:60]})",
-                           f"{SILL['over']:.2f} m past the outer face{' and the cladding' if clad_t else ''}, "
-                           f"{SILL['thick']:.2f} m thick (typical sizes, assumed)"))
+        out.append(element(f"{o['id']}.sill_board", o['view'], 'sill_board', MAT['sill'], poly, top - th, top,
+                           f"top right under the window frame ({top - base_of[o['view']]:.2f} above the floor; "
+                           f"{o.get('sill_source', '')[:50]})",
+                           f"from the frame's outer face to {SILL['over']:.2f} m past the outer face"
+                           f"{' and the cladding' if clad_t else ''}, {th:.2f} m thick (typical sizes, assumed)"))
+        # the wall piece under the window: outside the frame it ends under the board
+        inner = Polygon(piece['outline']).buffer(0).difference(_halfplane(fo, on))
+        outer = Polygon(piece['outline']).buffer(0).intersection(_halfplane(fo, on))
+        if not outer.is_empty and outer.area > 1e-5:
+            piece['outline'] = [[round(x, 4), round(y, 4)] for x, y in max(polys(inner, 0), key=lambda q: q.area).exterior.coords]
+            for k_, q in enumerate(polys(outer, 1e-6)):
+                els.append({**piece, 'id': f"{o['id']}.sill_out{k_ + 1}", 'top': round(top - th, 4),
+                            'outline': [[round(x, 4), round(y, 4)] for x, y in q.exterior.coords], 'holes': [],
+                            'height_source': piece['height_source'] + '; outside the frame: under the sill board'})
+        for e in clad_out:                                            # cladding under this window
+            if f".{o['id']}.below" in e['id'] and abs(e['top'] - top) < 0.005:
+                e['top'] = round(top - th, 4)
+                e['height_source'] += '; ends under the sill board'
     if out:
-        notes.append(f"window sill boards: {len(out)} (typical {SILL['thick']:.2f} m thick, {SILL['over']:.2f} m past the "
-                     f"outer face{' and cladding' if clad_t else ''} - assumed sizes)")
+        notes.append(f"window sill boards: {len(out)} right under the window frames (typical {th:.2f} m thick, "
+                     f"{SILL['over']:.2f} m past the outer face{' and cladding' if clad_t else ''} - assumed sizes)")
     return out
 
 
@@ -884,10 +911,11 @@ def main(project):
             cl = dict(cl, thickness_m=bu['total'])
 
     # 5. outer window sill boards
-    out += sill_boards([e for e in els if not e.get('drop')], order, ops,
-                       (cl or {}).get('thickness_m', 0) if (cl or {}).get('sides') == 'all' else 0, notes)
-
     dropped = sum(1 for e in els if e.get('drop'))
+    els = [e for e in els if not e.get('drop')]           # sill_boards may add wall pieces (under the boards)
+    out += sill_boards(els, order, ops, (cl or {}).get('thickness_m', 0) if (cl or {}).get('sides') == 'all' else 0,
+                       notes, [e for e in out if e['kind'] == 'object:facade:cladding'])
+
     if dropped:
         notes.append(f'{dropped} elements lie above the roof surface and are not built')
     b['elements'] = [e for e in els if not e.get('drop')] + out

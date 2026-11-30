@@ -19,6 +19,7 @@ import glob
 import json
 import math
 import os
+import re
 import sys
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -103,6 +104,65 @@ def find_gaps(walls, max_open=3.3, min_open=0.5, min_t=0.06, max_t=0.8):
     return out
 
 
+SILL_LABEL = re.compile(r'^\s*(?:ПП|PP|BRH|BRÜSTUNG|SILL)\s*[=:]\s*(\d+(?:[.,]\d+)?)\s*(cm|см|m|м)?\s*$', re.I)
+
+
+def sill_labels(project, k):
+    """'ПП=68' style labels (window parapet / sill height) in model space: [(Point, metres, text)]."""
+    out = []
+    for path in glob.glob(os.path.join(ROOT, 'data', project, 'inventory', '*.tsv')):
+        for r in inv.load(path):
+            if r[0] == '*Model' and r[1] in ('TEXT', 'MTEXT') and len(r) > 7:
+                t = inv.clean(r[7])
+                m = SILL_LABEL.match(t)
+                if m:
+                    v = float(m.group(1).replace(',', '.'))
+                    unit = (m.group(2) or '').lower()
+                    v = v / 100 if unit in ('cm', 'см') or (not unit and v > 10) else v
+                    x, y = (float(c) * k for c in r[5].split(',')[:2])
+                    out.append((Point(x, y), round(v, 3), t))
+    return out
+
+
+def glazing_strips(segs, walls, gaps, tol=0.2):
+    """Windows drawn as two parallel thin lines in a wall gap (glazing on a view-line layer), incl. corner windows
+    that no pair of facing wall ends can find. A strip counts when it lies in empty space, is as thick as the wall
+    whose end it starts at (within `tol`), and is not an opening found already."""
+    ends = wall_ends(walls, 0.06, 0.8)
+    taken = unary_union([g['geom'] for g in gaps]) if gaps else Polygon()
+    cands = []
+    for i, (a1, b1) in enumerate(segs):
+        L1 = math.dist(a1, b1)
+        u = ((b1[0] - a1[0]) / L1, (b1[1] - a1[1]) / L1)
+        n = (-u[1], u[0])
+        for a2, b2 in segs[i + 1:]:
+            L2 = math.dist(a2, b2)
+            u2 = ((b2[0] - a2[0]) / L2, (b2[1] - a2[1]) / L2)
+            if abs(u[0] * u2[1] - u[1] * u2[0]) > 0.02:
+                continue
+            d = (a2[0] - a1[0]) * n[0] + (a2[1] - a1[1]) * n[1]
+            if not 0.2 <= abs(d) <= 0.8:          # a wall-thick strip (thinner pairs: sills, furniture)
+                continue
+            t1 = sorted([0.0, L1])
+            t2 = sorted(((p[0] - a1[0]) * u[0] + (p[1] - a1[1]) * u[1]) for p in (a2, b2))
+            lo, hi = max(t1[0], t2[0]), min(t1[1], t2[1])
+            if not 0.4 <= hi - lo <= 3.3:                   # as long as an opening, not a terrace edge
+                continue
+            P = lambda t, off: (a1[0] + u[0] * t + n[0] * off, a1[1] + u[1] * t + n[1] * off)
+            rect = Polygon([P(lo, 0), P(hi, 0), P(hi, d), P(lo, d)])
+            if rect.intersection(walls).area > 0.05 * rect.area or rect.intersection(taken).area > 0.5 * rect.area:
+                continue
+            mids = [P(lo, d / 2), P(hi, d / 2)]
+            touch = [e for e in ends for m in mids if math.dist(e['m'], m) <= 0.1 and abs(e['len'] - abs(d)) <= tol]
+            if touch:
+                cands.append({'geom': rect, 'length': hi - lo, 'thickness': abs(d), 'axis': n, 'glazing': True})
+    out = []
+    for c in sorted(cands, key=lambda c: -c['geom'].area):          # one strip per place: the widest pair
+        if all(c['geom'].intersection(o['geom']).area < 0.3 * c['geom'].area for o in out):
+            out.append(c)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('project')
@@ -139,8 +199,8 @@ def main():
     # Doors/windows are often drawn as plain geometry (swing arcs, frame lines), not blocks: use any entity on an
     # opening layer (from the geometry dump) as evidence too, placed at the centre of its bounding box.
     gpath = os.path.join(pdir, 'geometry_opening_section_view.tsv')
+    import geom
     if os.path.exists(gpath):
-        import geom
         for e in geom.load(gpath):
             if e['layer'] not in open_layers or e['type'] == 'INSERT':
                 continue
@@ -153,6 +213,18 @@ def main():
                                'kind': 'door' if e['layer'] in door_layers else 'window', 'layer': e['layer'],
                                'name': e['type'].lower()})
     btree = STRtree([b['pt'] for b in blocks]) if blocks else None
+    # thin lines on view-line / opening layers (glazing drawn as two parallel lines), metres, drawn coordinates
+    view_layers = {n for n, v in lm.items() if v['role'] in ('section_view', 'opening')}
+    vsegs = []
+    if os.path.exists(gpath):
+        for e in geom.load(gpath):
+            if e['layer'] in view_layers and e['type'] in ('LINE', 'LWPOLYLINE', 'POLYLINE'):
+                for path in e['paths']:
+                    for (x1, y1), (x2, y2) in zip(path, path[1:]):
+                        if math.dist((x1, y1), (x2, y2)) * k >= 0.4:
+                            vsegs.append(((x1 * k, y1 * k), (x2 * k, y2 * k)))
+    labels = sill_labels(a.project, k)
+    views_bbox = {v['id']: v['bbox_m'] for v in ar['views']}
 
     built_views = {v['id']: v for v in bd['views']}
     by_view = collections.defaultdict(list)
@@ -165,6 +237,16 @@ def main():
         wtree_items = [(poly(s), e) for e in es for s in e['shape']]
         wtree = STRtree([p for p, _ in wtree_items])
         gaps = find_gaps(walls)
+        bx0, by0, bx1, by1 = views_bbox[vid]
+        segs = [sg for sg in vsegs if all(bx0 - 1 <= x <= bx1 + 1 and by0 - 1 <= y <= by1 + 1 for x, y in sg)]
+        # glazing lines alone are ambiguous (terrace edges, light shafts): a strip needs a sill label within 1.5 m
+        # or door/window evidence within 0.6 m
+        for g in glazing_strips(segs, walls, gaps):
+            c = g['geom'].centroid
+            if any(l[0].distance(c) <= 1.5 for l in labels) or (
+                    btree is not None and any(g['geom'].distance(blocks[i]['pt']) <= 0.6
+                                              for i in btree.query(g['geom'].buffer(0.6)))):
+                gaps.append(g)
         cnt = collections.Counter()
         v = built_views[vid]
         for g in gaps:
@@ -174,6 +256,8 @@ def main():
                 if near:
                     blk = min(near, key=lambda b: g['geom'].distance(b['pt']))
                     kind = blk['kind']
+            if g.get('glazing') and kind == 'passage':
+                kind = 'window'                                 # glazing lines across the gap: a window
             sources = {}
             meas_kind = measured.get(kind) or (measured.get('door') if kind == 'passage' else None)
             for what in ('sill', 'head'):
@@ -187,6 +271,13 @@ def main():
                     sources[what] = (0.0, f'{kind}: starts at the floor')
                 else:
                     sources[what] = (None, f'not measurable in the drawing - ask (typical {kind} {what} is often {PROPOSAL[kind][what]:.2f})')
+            if kind == 'window' and labels:                       # a 'ПП=68' label at this window wins
+                c = g['geom'].centroid
+                lab = min(labels, key=lambda l: l[0].distance(c))
+                if lab[0].distance(c) <= 1.5:
+                    if sources['sill'][0] is not None and abs(sources['sill'][0] - lab[1]) > 0.02:
+                        disagreements.add(f"window sill: label {lab[2]} at some windows vs typical {sources['sill'][0]:.2f}")
+                    sources['sill'] = (lab[1], f"label '{lab[2]}' next to the window")
             adj = [wtree_items[i][1] for i in wtree.query(g['geom'].buffer(0.02))]
             layer = collections.Counter((x['layers'] or ['?'])[0] for x in adj).most_common(1)[0][0] if adj else '?'
             outline = [[round(x + (v['dx'] if v['moved'] else 0), 4), round(y + (v['dy'] if v['moved'] else 0), 4)]
@@ -196,7 +287,8 @@ def main():
                              'block': blk and f"{blk['layer']}:{blk['name']}",
                              'base': v['base'], 'top': v['top'],
                              'sill': sources['sill'][0], 'sill_source': sources['sill'][1],
-                             'head': sources['head'][0], 'head_source': sources['head'][1]})
+                             'head': sources['head'][0], 'head_source': sources['head'][1],
+                             **({'glazing': True} if g.get('glazing') else {})})
             cnt[kind] += 1
         summary[vid] = dict(cnt)
         if a.plot and vid in a.plot.split(','):

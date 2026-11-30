@@ -177,8 +177,13 @@ Runs after `build_data.py`, adds its elements to `build.json` (re-runnable), ask
 - **Gutters / downpipes (NIN-17):** gutter-layer lines in the facades (plans rarely show them). Gutter = long line
   pair at the eave, as wide as it runs past the eave line. Downpipes = vertical line pairs reaching the eave
   (spacing = diameter); facade x mapped to the plan through the eave line (= roof outline), against the outer wall.
-- **Window sill boards:** every window with a sill, top at the sill, 4 cm past the outer face / cladding, 3 cm thick
-  (typical sizes, assumed - reported).
+- **Window sill boards:** every window with a sill: from the frame's outer face to 4 cm past the outer face /
+  cladding, top right under the frame, 3 cm thick (typical sizes, assumed - reported). Outside the frame the wall
+  piece and the cladding under the window end under the board, so the board sits on them.
+- **Openings, glazing and sill labels (openings.py):** windows drawn only as two parallel lines in a wall gap
+  (glazing on a view-line layer, also corner windows) are found when the strip is wall-thick (0.2-0.8 m), up to
+  3.3 m long, starts at a wall end of the same thickness, AND has a sill label within 1.5 m or window/door evidence
+  within 0.6 m. 'ПП=68' labels next to a window set its sill (label beats the typical value; noted).
 - **Cladding as per detail:** the section view titled 'вентилируема фасада' is dumped with its surroundings
   (`detail_cladding.tsv`); wall face -> insulation/membrane -> air gap -> panel measured from the layer lines;
   built as insulation + panel layers with the air gap empty.
