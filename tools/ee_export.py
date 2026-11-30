@@ -149,9 +149,20 @@ def add_openings(doc, ops, opening_layers):
     import math
     from shapely.geometry import Polygon
     msp = doc.modelspace()
+    # remove the drawing's own door / window blocks: those on opening layers, and any block the engine itself would
+    # take for a door or window by its shape (else it counts them next to the handed-over ones)
+    sys.path.insert(0, os.path.join(EE_ROOT, 'engine'))
+    try:
+        import engine as ee_engine
+        clf = ee_engine.Classifier(doc)
+    except Exception:
+        clf = None
+    gone = 0
     for e in list(msp.query('INSERT')):
-        if e.dxf.layer in opening_layers:
+        kind = clf.kind(e.dxf.name)[0] if clf else None
+        if e.dxf.layer in opening_layers or kind in ('door', 'window'):
             msp.delete_entity(e)
+            gone += 1
     if 'EE_DOOR' not in doc.blocks:
         b = doc.blocks.new('EE_DOOR')                     # 1000 mm door: frame, 2 jambs, leaf, 90° swing
         b.add_line((0, 0), (1000, 0)); b.add_line((0, -100), (0, 100)); b.add_line((1000, -100), (1000, 100))
@@ -268,8 +279,7 @@ def main():
             print(r.stderr[-3000:])
             return
         import ee_handover                                     # what the engine could not read: from Path 2
-        print('
-hand-over from Path 2:')
+        print('\nhand-over from Path 2:')
         ee_handover.main(a.project)
 
 

@@ -52,6 +52,32 @@ def main(project):
             s['thickness_mm'], s['source'] = mm(t), f'{SRC}: {src}'
         notes.append(f'slab {mm(t)} mm ({src}) - give it to the builder: "slab {mm(t) / 10:g} cm"')
 
+    # ---- slab / balcony outlines Revit cannot use (crossing themselves): made valid, split into parts if needed
+    from shapely.geometry import Polygon as _P
+    fixed = 0
+    for key in ('slabs', 'balconies'):
+        keep = []
+        for s_ in B.get(key, []):
+            pts = s_.get('boundary') or []
+            if len(pts) < 3:
+                keep.append(s_); continue
+            P = _P(pts)
+            if P.is_valid:
+                keep.append(s_); continue
+            parts = [g for g in getattr(P.buffer(0), 'geoms', [P.buffer(0)]) if g.area >= 1e6]   # >= 1 m2 (mm)
+            for j, g in enumerate(sorted(parts, key=lambda g: -g.area)):
+                g = g.simplify(5)
+                n = dict(s_, boundary=[[round(x), round(y)] for x, y in list(g.exterior.coords)[:-1]],
+                         area_m2=round(g.area / 1e6, 2), holes=[])
+                if j:
+                    n['id'] = f"{s_['id']}-{j + 1}"
+                n['source'] = f"{s_.get('source', '')}; outline made valid by the {SRC} hand-over"
+                keep.append(n)
+            fixed += 1
+        B[key] = keep
+    if fixed:
+        notes.append(f'{fixed} slab / balcony outlines crossed themselves: made valid')
+
     # ---- roof
     roof = [e for e in b['elements'] if e['kind'] == 'object:facade:roof_slope']
     if roof and not B['roofs']:
@@ -72,9 +98,20 @@ def main(project):
             notes.append(f'roof {B["roofs"][-1]["id"]}: {len(pts)} points, pitch {pitch} deg, eave {eave:+.2f} on '
                          f'{base_L["name"]}, ridge {ridge}')
 
+    # Revit footprint roofs need a clean outline: no tiny or zero-length edges (left by closing small gaps)
+    for r in B['roofs']:
+        if str(r.get('id', '')).startswith('P2R') and r.get('footprint'):
+            P = _P(r['footprint']).buffer(0)
+            P = max(getattr(P, 'geoms', [P]), key=lambda g: g.area).simplify(20)
+            pts = [[round(x), round(y)] for x, y in list(P.exterior.coords)[:-1]]
+            if len(pts) != len(r['footprint']):
+                notes.append(f"roof {r['id']}: outline cleaned {len(r['footprint'])} -> {len(pts)} points (edges under 2 cm removed)")
+            r['footprint'] = pts
+
     # ---- chimneys: walls in the top floor's manifest (the builder cuts the roof around walls that pass through it)
     chims = [e for e in b['elements'] if e['kind'] == 'object:facade:chimney']
-    if chims and not B['chimneys']:
+    if chims and (not B['chimneys'] or all(str(c.get('wall', '')).startswith('WCH') or c.get('wall') for c in B['chimneys'])):
+        B['chimneys'] = []
         from shapely.geometry import Polygon
         per = {}
         for c in chims:
@@ -84,7 +121,23 @@ def main(project):
             mp = os.path.join(out, f'{lname}_manifest.json')
             man = J(mp)
             L = next(x for x in B['levels'] if x['name'] == lname)
+            man['walls'] = [w for w in man['walls'] if not str(w['id']).startswith('WCH')]   # re-runnable
+            raised = added = 0
             for i, c in enumerate(cs):
+                top = mm(c['top'])
+                # the engine may already have this chimney as shaft walls of the roof space: raise those to the top
+                shape = Polygon([(mm(x), mm(y)) for x, y in c['outline']]).buffer(100)
+                own = [w for w in man['walls'] if w.get('kind') in ('shaft', 'wall') and w.get('top') != 'roof'
+                       and shape.contains(Polygon([tuple(w['axis'][0]), tuple(w['axis'][1]),
+                                                   (w['axis'][1][0] + 1, w['axis'][1][1] + 1)]).centroid)]
+                if own:
+                    for w in own:
+                        w['top'], w['top_mm'], w['height_mm'] = 'chimney', top, top - L['elev_mm']
+                        w['source'] = f'{SRC}: chimney top from the facades'
+                    B['chimneys'].append(dict(level=lname, wall=own[0]['id'], axis=own[0]['axis'],
+                                              thickness_mm=own[0]['thickness_mm'], top_mm=top))
+                    raised += 1
+                    continue
                 rect = Polygon(c['outline']).minimum_rotated_rectangle
                 q = list(rect.exterior.coords)[:4]
                 e1, e2 = math.dist(q[0], q[1]), math.dist(q[1], q[2])
@@ -92,18 +145,40 @@ def main(project):
                 off = ((q[2][0] - q[1][0]) / 2, (q[2][1] - q[1][1]) / 2) if e1 >= e2 else ((q[3][0] - q[2][0]) / 2, (q[3][1] - q[2][1]) / 2)
                 axis = [[mm(a[0] + off[0]), mm(a[1] + off[1])], [mm(bb[0] + off[0]), mm(bb[1] + off[1])]]
                 wid = f'WCH{i + 1}'
-                top = mm(c['top'])
+                added += 1
                 man['walls'].append(dict(id=wid, type_key=f'WALL.{mm(w)}', thickness_mm=mm(w), thickness_raw_mm=mm(w),
                                          axis=axis, length_mm=mm(max(e1, e2)), openings=[], bridged=[], kind='wall',
                                          height_mm=top - L['elev_mm'], top='chimney', top_mm=top, created_for=None,
                                          extended_for=[], src_handles=[], source=f'{SRC}: chimney from the roof plan'))
                 B['chimneys'].append(dict(level=lname, wall=wid, axis=axis, thickness_mm=mm(w), top_mm=top))
             json.dump(man, open(mp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
-            notes.append(f'chimneys: {len(cs)} walls added to {lname} (top {cs[0]["top"]:+.2f})')
+            notes.append(f'chimneys on {lname} (top {cs[0]["top"]:+.2f}): {raised} found as shaft walls of the engine '
+                         f'(raised to the top), {added} added as walls')
+
+    # ---- the floor under a handed-over roof is roof space: its walls stop under the roof (builder stage 'attach'),
+    # only the chimney walls go through it (stage 'chimneys') - as the engine does when it reads the roof itself
+    for r in B['roofs']:
+        if not str(r.get('id', '')).startswith('P2R'):
+            continue
+        lname = r['base_level']
+        mp = os.path.join(out, f'{lname}_manifest.json')
+        man = J(mp)
+        n = 0
+        for w in man['walls']:
+            if w.get('top') != 'chimney' and w.get('kind', 'wall') in ('wall', 'shaft') and w.get('top') != 'roof':
+                w['top'], w['height_mm'] = 'roof', None
+                n += 1
+        man['level']['kind'] = 'roofspace'
+        for L in B['levels']:
+            if L['name'] == lname:
+                L['kind'] = 'roofspace'
+        json.dump(man, open(mp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        if n:
+            notes.append(f'{lname} is roof space under roof {r["id"]}: {n} walls stop under the roof')
 
     # ---- stairs
     sp = os.path.join(pdir, 'stairs.json')
-    if os.path.exists(sp) and not B.get('stairs'):
+    if os.path.exists(sp) and (not B.get('stairs') or all(str(x.get('how', [''])[0]).startswith(SRC) for x in B['stairs'])):
         B['stairs'] = []
         for sc in J(sp)['staircases']:
             v = views.get(sc['view'])
@@ -126,7 +201,10 @@ def main(project):
                 u = ((c1[0] - c0[0]) / L_, (c1[1] - c0[1]) / L_)
                 g = f['going'] / 2
                 start = (c0[0] - u[0] * g, c0[1] - u[1] * g)
-                end = (c1[0] + u[0] * g, c1[1] + u[1] * g)
+                # like the engine: a run of n risers is n - 1 treads long (the last riser goes up onto the landing /
+                # floor), else Revit counts one riser too many and the flights miss the landing
+                run_len = (f['risers'] - 1) * f['going']
+                end = (start[0] + u[0] * run_len, start[1] + u[1] * run_len)
                 runs.append(dict(start=[mm(start[0]), mm(start[1])], end=[mm(end[0]), mm(end[1])],
                                  width_mm=mm(f['width']), tread_mm=mm(f['going']), risers=f['risers'],
                                  # Path 2's steps are solid blocks from the floor: the flight starts one riser under

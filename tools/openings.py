@@ -264,6 +264,52 @@ def opening_tags(project, k):
     return [t for t in out if t['w']]
 
 
+def merge_layered(gaps):
+    """A wall drawn as two bands side by side (masonry + an outer layer) gives each opening once per band, and glazing
+    lines can repeat one: openings whose rectangles touch across the wall and overlap >= 50 % along it are one opening.
+    The merged one spans both bands; its length is that of the thicker band (the masonry reveal)."""
+    from shapely.ops import unary_union as _uu
+
+    def along(g):                      # unit vector along the wall, from the rectangle (the side as long as the opening)
+        c = list(g['geom'].minimum_rotated_rectangle.exterior.coords)[:3]
+        e = [(c[1][0] - c[0][0], c[1][1] - c[0][1]), (c[2][0] - c[1][0], c[2][1] - c[1][1])]
+        v = min(e, key=lambda d: abs(math.hypot(*d) - g['length']))
+        L = math.hypot(*v) or 1
+        return (v[0] / L, v[1] / L)
+
+    def span(geom, d):
+        pts = [c for part in getattr(geom, 'geoms', [geom]) for c in list(part.exterior.coords)[:-1]]
+        vals = [x * d[0] + y * d[1] for x, y in pts]
+        return min(vals), max(vals)
+
+    out = []
+    for g in sorted(gaps, key=lambda g: -g['thickness']):
+        t = along(g)
+        for h in out:
+            ht = h['_along']
+            if abs(abs(ht[0] * t[0] + ht[1] * t[1]) - 1) > 0.02 or h['geom'].distance(g['geom']) > 0.02:
+                continue
+            b0, b1 = span(h['geom'], ht)
+            c0, c1 = span(g['geom'], ht)
+            if min(b1, c1) - max(b0, c0) < 0.5 * min(b1 - b0, c1 - c0):
+                continue
+            hn = (-ht[1], ht[0])                             # across the wall
+            n0, n1 = span(_uu([h['geom'], g['geom']]), hn)
+            P = lambda u_, v_: (ht[0] * u_ + hn[0] * v_, ht[1] * u_ + hn[1] * v_)
+            h['geom'] = Polygon([P(b0, n0), P(b1, n0), P(b1, n1), P(b0, n1)])
+            h['thickness'] = n1 - n0
+            h['merged'] = h.get('merged', 0) + 1
+            h.setdefault('alt_lengths', []).append(g['length'])   # e.g. the window in the outer band (tags give it)
+            if g.get('glazing'):
+                h['glazing'] = True
+            break
+        else:
+            out.append(dict(g, _along=t))
+    for g in out:
+        g.pop('_along', None)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('project')
@@ -336,6 +382,7 @@ def main():
     tags = [t for t in tags if inside(t['pt'].x, t['pt'].y)]
     ttree = STRtree([t['pt'] for t in tags]) if tags else None
     tag_used = collections.Counter()
+    layered_merged = {}
     views_bbox = {v['id']: v['bbox_m'] for v in ar['views']}
 
     built_views = {v['id']: v for v in bd['views']}
@@ -359,6 +406,10 @@ def main():
                     btree is not None and any(g['geom'].distance(blocks[i]['pt']) <= 0.6
                                               for i in btree.query(g['geom'].buffer(0.6)))):
                 gaps.append(g)
+        n_before = len(gaps)
+        gaps = merge_layered(gaps)
+        if len(gaps) < n_before:
+            layered_merged[vid] = n_before - len(gaps)
         posts = corner_posts([g for g in gaps if g.get('glazing')], walls, )
         for a_, b_, post in posts:
             a_.setdefault('posts', []).append(post)
@@ -377,10 +428,12 @@ def main():
             tag = None
             if ttree is not None:
                 c = g['geom'].centroid
+                lens = [g['length']] + g.get('alt_lengths', [])
+                fit = lambda t_: min(abs(t_['w'] - L_) for L_ in lens)
                 near = [tags[i] for i in ttree.query(c.buffer(2.0)) if tags[i]['pt'].distance(c) <= 2.0
-                        and abs(tags[i]['w'] - g['length']) <= 0.12]
+                        and fit(tags[i]) <= 0.12]
                 if near:
-                    tag = min(near, key=lambda t: (abs(t['w'] - g['length']), t['pt'].distance(c)))
+                    tag = min(near, key=lambda t: (fit(t), t['pt'].distance(c)))
                     if tag['kind']:
                         kind = tag['kind']
             sources = {}
@@ -433,6 +486,8 @@ def main():
             plot(a.project, vid, walls, [o for o in openings if o['view'] == vid], v)
     if tags:
         print(f"opening tags on the plans: {len(tags)}; used at {sum(tag_used.values())} openings {dict(tag_used)}")
+    if layered_merged:
+        print(f"openings found twice in layered walls (two bands) or by glazing too, merged: {layered_merged}")
     resolved = sum(1 for o in openings if o['sill'] is not None and o['head'] is not None)
     missing = sorted({f"{o['kind']}.{w}" for o in openings for w in ('sill', 'head') if o[w] is None})
     json.dump({'project': a.project, 'answers': ans, 'measured': measured, 'proposal': PROPOSAL, 'openings': openings,
