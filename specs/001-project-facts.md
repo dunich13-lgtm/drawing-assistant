@@ -1,7 +1,31 @@
 # 001 — Project facts from documents → Revit (Path 1)
 
-Status: agreed design, 2026-11-26 (grilled Q1–Q29 for NIN-5) · Linear: NIN-5 (tickets to be created)
+Status: agreed design, 2026-11-26 (grilled Q1–Q29 for NIN-5) · **revised 2026-11-30** (see "Revision 2") ·
+Linear: NIN-5, tickets NIN-18…
 Path 2 (AutoCAD → SketchUp visual model) is spec 002.
+
+## Revision 2 (2026-11-30): Path 1 = an upgrade of the existing EE pipeline
+The user already has DWG/DXF → Revit: the **EE engine** (`C:\EE_engine`, Python, DXF → building.json +
+Lxx_manifest.json) and the **EE Core 1 builder** (C#, Revit 2026, via the Revit MCP server; Venelin127 built
+25.11.2026). Path 1 does not replace them; it removes their manual steps and adds what they cannot do.
+
+| # | Decision (revision 2) |
+|---|---|
+| D14 | **One reading front end.** Path 2's AutoCAD readers (read-only, any sheet layout) cut the open DWG into the EE engine's input automatically: one DXF per floor plan, facade and section, each with its title, in the right units. No manual "save as DXF, one floor per file". |
+| D15 | **The EE engine learns Path 2's drawing styles** (found on Venelin / Harmanli / Benkovski): wrong declared units (level-mark check), levels in titles without "кота", sparse attic plans, opening tag blocks incl. mirrored ones, "ПП=" sill labels, glazing / corner windows, slabs drawn as line pairs, roof plans drawn in view lines, facades named NE/NW/SE/SW + the plans' north. Values Path 2 already measured or the user answered are passed to the engine instead of asked again. |
+| D16 | **Revit is built by the existing builder**, unchanged where possible; the Revit result is checked against the engine data (all N/N) and, for the same DWG, against Path 2's counts. |
+| D17 | **New order:** (1) DWG → EE input → Revit, (2) fact sheet from DWG, (3) PDF reader, (4) scans/photos. The original jobs D/C/B/A stay; C now comes first because most of it exists. |
+| D18 | Writing the fact-sheet note into the "Arch explanatory note" vault needs the user's OK each time (CLAUDE.md: that vault is not touched unless asked). |
+
+### Revised ticket outline (replaces the one at the end)
+1. **DWG → EE input folder**: cut floor plans / facades / sections from the open DWG into DXF (temporary copies; the client DWG is never changed), units fixed, titles kept, Path 2 answers handed over.
+2. **EE engine: Path 2 drawing styles** (D15), regression on Venelin127 (engine output unchanged there).
+3. **End to end on Benkovski**: DWG → EE → Revit via the MCP builder; revit_report N/N; compared with Path 2.
+4. **Fact sheet from DWG**: rooms with written area vs geometry (2 %), levels, door/window counts, overall size, built-up area / GFA, title block → preview → vault note after OK.
+5. **PDF reader** (PyMuPDF, install only after OK): vector text, lines, title block, scale; scanned pages detected.
+6. **Facts from PDF + combine**: same facts from PDFs, merged with DWG facts, conflicts listed.
+7. **Scan / photo reader (AI)**, marked "please check".
+8. **Acceptance**: Venelin127 from PDFs plotted from its DXFs; Benkovski DWG → Revit.
 
 ## Goal
 Claude reads the raw documents of an architecture project — whatever mix arrives: PDFs, DWG/DXF, scans,
