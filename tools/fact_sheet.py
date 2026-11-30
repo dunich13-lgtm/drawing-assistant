@@ -9,6 +9,7 @@ Nothing is guessed: what the drawing does not hold is listed as missing.
 
 Needs the Path 2 run (/build-3d) and, for rooms, the EE engine output (tools/ee_export.py --run).
 Usage: python tools/fact_sheet.py <project>  -> data/<project>/fact_sheet.json + fact_sheet.md (preview)
+       python tools/fact_sheet.py <project> --vault <vault folder> <note name>   (after the user's OK)
 The vault note is NOT written here: that needs the user's OK each time (spec 001 D10 / D18).
 """
 import collections
@@ -235,5 +236,45 @@ def write_md(pdir, out):
     open(os.path.join(pdir, 'fact_sheet.md'), 'w', encoding='utf-8').write('\n'.join(L) + '\n')
 
 
+def vault_note(project, vault, name, overwrite=False):
+    """Write the fact sheet into the explanatory-note vault (spec 001 D10): the vault's frontmatter fields unchanged
+    (filled only where the drawing gives the value, else left empty), plus a 'Данни и източници' section. Only after
+    the user's OK; an existing note is never overwritten unless overwrite=True."""
+    pdir = os.path.join(ROOT, 'data', project)
+    fs = json.load(open(os.path.join(pdir, 'fact_sheet.json'), encoding='utf-8'))
+    F = fs['facts']
+    path = os.path.join(vault, 'projects', name + '.md')
+    if os.path.exists(path) and not overwrite:
+        raise SystemExit(f'{path} exists - not overwritten (ask the user first)')
+    v = lambda k: F[k]['value'] if k in F else None
+    q = lambda x: "''" if x in (None, '', []) else ("'" + str(x).replace("'", "''") + "'")
+    archs = v('architects') or []
+    first = archs[0] if archs else ''
+    title, aname = (first.split(' ', 1) + [''])[:2] if first else ('', '')
+    rooms = v('rooms') or []
+    residential = any(re.search(r'Ап\.', r['name']) for r in rooms) or v('residential_floors')
+    fm = {
+        'project_name': None, 'address': '; '.join(v('address') or []) or None, 'investor': None, 'discipline': None,
+        'permit_ref': ', '.join(v('plot_id') or []) or None,
+        'building_type': 'многофамилна жилищна сграда' if residential else None,
+        'year_built': None, 'construction_category': None, 'ownership_type': None,
+        'footprint_area_m2': v('built_up_m2'), 'gfa_m2': v('gfa_without_basement_m2'),
+        'architect_name': aname or None, 'architect_title': title or None, 'date_year': v('year'),
+    }
+    L = ['---'] + [f'{k}: {val if isinstance(val, (int, float)) and val is not None else q(val)}' for k, val in fm.items()] + ['---', '']
+    md = open(os.path.join(pdir, 'fact_sheet.md'), encoding='utf-8').read().split('\n')
+    body = md[md.index('## Данни и източници'):] if '## Данни и източници' in md else md
+    body = [x for x in body if not x.startswith('_Preview only')]
+    L += [f"# {project} — данни от чертежа", '',
+          f"Извлечено от `{fs['drawing']}` от Drawing assistant (Path 1); всяка стойност е с източник и степен на "
+          f"доверие. Празните полета горе чертежът не ги съдържа (вж. „Not found in the drawing“).", ''] + body
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, 'w', encoding='utf-8').write('\n'.join(L) + '\n')
+    return path
+
+
 if __name__ == '__main__':
-    main(sys.argv[1])
+    if len(sys.argv) > 3 and sys.argv[2] == '--vault':        # only after the user's OK (spec 001 D10 / D18)
+        print('written:', vault_note(sys.argv[1], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else sys.argv[1]))
+    else:
+        main(sys.argv[1])
