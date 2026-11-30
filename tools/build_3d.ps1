@@ -77,6 +77,11 @@ if ($profile -eq 'building') {
     Run @($py, (Join-Path $root 'tools\build_data.py'), $Project)
     $check = Json 'build.json' "','.join(v['id'] for v in d['views'] if v.get('check'))"
     Step '7c facade elements'
+    # canopy / steel layers (often role 'ignore'): read for canopies seen in the facades
+    $fl = & $py (Join-Path $root 'tools\facade.py') $Project --candidate-layers
+    if ($fl -and ($Refresh -or -not (Test-Path (Join-Path $data 'geometry_facade.tsv')))) {
+        & (Join-Path $root 'tools\acad\acad_geo_dump.ps1') -Project $Project -Layers ($fl -split '\|') -Name facade
+    }
     Run @($py, (Join-Path $root 'tools\facade.py'), $Project)
 }
 if ($check) { Write-Output "NOTE: placement of $check was found by footprint only - please check it in SketchUp (build_data.py --confirm-placement $check)" }

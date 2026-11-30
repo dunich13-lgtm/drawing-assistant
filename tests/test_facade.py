@@ -39,3 +39,28 @@ def test_eave_band_lowest_long_pair_above_top_floor():
 def test_eave_band_needs_a_facade_title():
     sec = [{'id': 'S1', 'title': 'РАЗРЕЗ А-А', 'drawing_bbox_m': [0, 0, 20, 16], 'zero_y_m': 1.0, 'scale': 1.0}]
     assert facade.eave_band(sec, [seg(0, 12.39, 20), seg(0, 12.49, 20)], 0.01, 11.2) is None
+
+
+def poly(pts, layer='L', closed=False, scale=100):
+    return {'layer': layer, 'type': 'LWPOLYLINE', 'closed': closed, 'paths': [[(x * scale, y * scale) for x, y in pts]]}
+
+
+def vline(x, y0, y1, scale=100):
+    return {'layer': 'L', 'type': 'LINE', 'paths': [[(x * scale, y0 * scale), (x * scale, y1 * scale)]]}
+
+
+NORTH = {'id': 'S6', 'title': 'ФАСАДА СЕВЕР', 'drawing_bbox_m': [0, 0, 30, 8], 'zero_y_m': 1.0, 'scale': 1.0}
+
+
+def test_side_profile_left_end_of_north_facade_is_east():
+    ents = [vline(5, 1.0, 7.6),                                   # building edge, crosses the canopy level
+            poly([(5, 3.82), (3.07, 3.62), (3.07, 3.52), (5, 3.72)]),   # drawn open, ends meet: still a shape
+            poly([(3.07, 3.62), (2.99, 3.6), (2.99, 3.52), (3.07, 3.52)], closed=True)]   # edge beam
+    (p,) = facade.side_profiles(NORTH, ents, 0.01)
+    assert p['side'] == 'E' and abs(p['depth'] - 2.01) < 1e-6
+    assert (p['wall_bot'], p['wall_top'], p['out_bot'], p['out_top']) == (2.72, 2.82, 2.52, 2.62)
+
+
+def test_window_sill_between_walls_is_not_a_canopy():
+    ents = [vline(5, 1.0, 7.6), vline(7, 1.0, 7.6), poly([(5, 2.0), (7, 2.0), (7, 2.1), (5, 2.1)], closed=True)]
+    assert facade.side_profiles(NORTH, ents, 0.01) == []

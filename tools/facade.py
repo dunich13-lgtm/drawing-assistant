@@ -6,6 +6,9 @@
    its elevation linework); it is placed over the building by the same sheet step as the floor plans. The eave band
    (bottom / top) is measured in the facades: the long horizontal line pair just above the top storey's floor.
    Only the ring outside the top storey's walls is built; the sloping roof is a later step.
+3. Canopies: a thin shape sticking out from a wall edge in a facade gives depth and levels (side view); plan
+   posts / hangers along that wall give width and position, accepted only when the width matches a line in the
+   facade of that side (front view). Facade sides come from the titles (север / north / ...), plan north = +y.
 Nothing is asked: what cannot be measured is left out and reported (facade.json 'notes').
 
 Usage: python tools/facade.py <project>   (re-runnable: replaces its own elements in build.json)
@@ -27,7 +30,16 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOF_WORDS = re.compile(r'покрив|pokriv|roof|dach|tetto|techo|toit|cubierta', re.I)
 FACADE_WORDS = re.compile(r'фасад|fasad|facade|façade|elevation|ansicht|prospetto|alzado|изглед', re.I)
-MAT = {'roof': ['DWG roof', [150, 110, 95], None], 'eaves': ['DWG eaves', [235, 235, 230], None]}
+MAT = {'roof': ['DWG roof', [150, 110, 95], None], 'eaves': ['DWG eaves', [235, 235, 230], None],
+       'canopy': ['DWG canopy', [170, 200, 215], None]}
+# layers that may hold canopies / steel parts, dumped by the runner even when their role is 'ignore'
+CANOPY_LAYERS = re.compile(r'навес|naves|canopy|vordach|pensilina|marquesina|auvent|стомана|stahl|steel|acier|'
+                           r'acciaio|метал|metal', re.I)
+COMPASS = [('N', r'север|sever|north|nord'), ('S', r'юг|south|süd|\bsud\b'), ('E', r'изток|iztok|east|\bost\b|\best\b'),
+           ('W', r'запад|zapad|west|ovest|oeste|ouest')]
+# which plan side the LEFT / RIGHT end of a facade shows (viewer outside, facing the wall; plan north = +y)
+LEFT_SIDE = {'N': 'E', 'S': 'W', 'E': 'S', 'W': 'N'}
+RIGHT_SIDE = {'N': 'W', 'S': 'E', 'E': 'N', 'W': 'S'}
 
 
 def footprint(elements, view):
@@ -83,6 +95,171 @@ def eave_band(secs, ents, u, floor):
     his = [f[1] for f in found if f[1] is not None]
     hi = statistics.median(his) if his else None
     return lo, hi, [f[2] for f in found], [f[3] for f in found]
+
+
+def orient(title):
+    return next((k for k, rx in COMPASS if re.search(rx, title, re.I)), None)
+
+
+def closed_rings(ents, u, near=0.3):
+    """Closed shapes: flagged closed, or a polyline of 4+ points whose ends meet (within `near` m: thin shapes are
+    often drawn open, one short side missing)."""
+    for e in ents:
+        for p in e['paths']:
+            if len(p) < 3:
+                continue
+            q = [(x * u, y * u) for x, y in p]
+            if e.get('closed') or (len(q) >= 4 and abs(q[0][0] - q[-1][0]) + abs(q[0][1] - q[-1][1]) <= near):
+                yield e['layer'], q
+
+
+def side_profiles(sec, ents, u):
+    """Canopies seen from the side: thin closed shapes (0.03-0.3 m thick, 0.8-3 m long) that stick out from a wall
+    edge of the facade (a tall vertical crossing their level). Small closed parts touching the free end (edge beam)
+    are added. Returns [{side, depth, wall_bot, wall_top, out_bot, out_top, layer, facade}]."""
+    o = orient(sec['title'])
+    if not o or 'drawing_bbox_m' not in sec:
+        return []
+    x0, y0, x1, y1 = sec['drawing_bbox_m']
+    lv = lambda y: (y - sec['zero_y_m']) / sec['scale']
+    inside = lambda x, y: x0 - 0.5 <= x <= x1 + 0.5 and y0 - 0.5 <= y <= y1 + 0.5
+    talls = [(ax, lv(min(ay, by)), lv(max(ay, by))) for ax, ay, bx, by in lines_m(ents, u)
+             if abs(ax - bx) < 0.003 and abs(ay - by) >= 3 and inside(ax, ay) and inside(bx, by)]
+    rings = [(l, q) for l, q in closed_rings(ents, u) if all(inside(x, y) for x, y in q)]
+    small = [(l, q) for l, q in rings if max(x for x, _ in q) - min(x for x, _ in q) <= 0.15]
+    out = []
+    for lay, q in rings:
+        xs = [x for x, _ in q]
+        a, b = min(xs), max(xs)
+        if not 0.8 <= b - a <= 3.0:
+            continue
+        ends = {}
+        for x in (a, b):
+            h = [lv(y) for xx, y in q if abs(xx - x) < 0.01]
+            ends[x] = (min(h), max(h)) if h else None
+        if not all(ends.values()) or not all(0.03 <= t - bt <= 0.3 for bt, t in ends.values()):
+            continue
+        mid = statistics.mean(v for e in ends.values() for v in e)
+        crossing = [tx for tx, t0, t1 in talls if t0 <= mid - 0.05 and t1 >= mid + 0.05]
+        walls = [x for x in (a, b) if any(abs(tx - x) < 0.02 for tx in crossing)]
+        if len(walls) != 1 or any(a + 0.02 < tx < b - 0.02 for tx in crossing):
+            continue
+        w = walls[0]
+        free = b if w == a else a
+        for l2, q2 in small:   # edge beam at the free end
+            if any(abs(x - free) < 0.02 for x, _ in q2):
+                free = max(x for x, _ in q2) if w == a else min(x for x, _ in q2)
+        bot_w, top_w = ends[w]
+        bot_o, top_o = ends[a if w == b else b]
+        out.append({'side': (LEFT_SIDE if free < w else RIGHT_SIDE)[o], 'depth': round(abs(free - w), 3),
+                    'wall_bot': round(bot_w, 3), 'wall_top': round(top_w, 3), 'out_bot': round(bot_o, 3),
+                    'out_top': round(top_o, 3), 'layer': lay, 'facade': sec['id']})
+    return out
+
+
+def front_lengths(sec, ents, u, lo, hi):
+    """Lengths of horizontal lines in a facade between levels lo and hi (canopy fronts, beams)."""
+    x0, y0, x1, y1 = sec['drawing_bbox_m']
+    res = []
+    for ax, ay, bx, by in lines_m(ents, u):
+        lvl = (ay - sec['zero_y_m']) / sec['scale']
+        if (abs(ay - by) < 0.003 and x0 - 0.5 <= min(ax, bx) and max(ax, bx) <= x1 + 0.5 and lo <= lvl <= hi
+                and 1.0 <= abs(bx - ax) <= 8.0):
+            res.append(round(abs(bx - ax), 3))
+    return res
+
+
+def plan_anchors(ar_views, bviews, ents, u):
+    """Small closed parts (posts, hangers <= 0.3 m) in the built plan views, moved like their view; deduplicated."""
+    seen, out = set(), []
+    for v in ar_views:
+        if v['id'] not in bviews or v['kind'] != 'plan':
+            continue
+        o = bviews[v['id']]
+        x0, y0, x1, y1 = v['bbox_m']
+        for lay, q in closed_rings(ents, u):
+            xs, ys = [x for x, _ in q], [y for _, y in q]
+            if max(xs) - min(xs) > 0.3 or max(ys) - min(ys) > 0.3:
+                continue
+            cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+            if not (x0 - 3 <= cx <= x1 + 3 and y0 - 3 <= cy <= y1 + 3):
+                continue
+            c = (round(cx + o['dx'], 4), round(cy + o['dy'], 4))
+            key = (round(c[0] / 0.02), round(c[1] / 0.02))
+            if key not in seen:
+                seen.add(key)
+                out.append({'c': c, 'size': max(max(xs) - min(xs), max(ys) - min(ys)), 'layer': lay})
+    return out
+
+
+def canopies(secs, ents, u, ar_views, bviews, els, order, notes):
+    """Side profile (depth, levels) from one facade + width/position from plan posts or hangers along that wall,
+    accepted only when the width matches a line in the front facade (within 0.25 m)."""
+    by_side = collections.defaultdict(list)
+    for s in secs:
+        for p in side_profiles(s, ents, u):
+            by_side[p['side']].append(p)
+    anchors = plan_anchors(ar_views, bviews, ents, u) if by_side else []
+    out = []
+    for side, ps in sorted(by_side.items()):
+        med = {k: statistics.median(p[k] for p in ps) for k in ('depth', 'wall_bot', 'wall_top', 'out_bot', 'out_top')}
+        lvl = (med['wall_bot'] + med['out_bot']) / 2
+        storey = next((v for v in reversed(order) if v['base'] <= lvl), order[0])
+        fp = footprint(els, storey['id'])
+        if fp.is_empty:
+            continue
+        bx0, by0, bx1, by1 = fp.bounds
+        horiz = side in ('W', 'E')       # that wall runs along y
+        wall = {'W': bx0, 'E': bx1, 'S': by0, 'N': by1}[side]
+        sign = {'W': -1, 'E': 1, 'S': -1, 'N': 1}[side]
+        near = []
+        for a in anchors:
+            off = sign * ((a['c'][0] if horiz else a['c'][1]) - wall)
+            along = a['c'][1] if horiz else a['c'][0]
+            lim = (by0, by1) if horiz else (bx0, bx1)
+            if 0.05 <= off <= med['depth'] + 0.2 and lim[0] - 0.5 <= along <= lim[1] + 0.5:
+                near.append((off, along, a['size']))
+        groups, last = [], None      # posts at the same distance from the wall (within 8 cm) form one group
+        for off, along, sz in sorted(near):
+            if last is None or off - last > 0.08:
+                groups.append([])
+            groups[-1].append((along, sz))
+            last = off
+        fronts = [L for s in secs if orient(s['title']) == side and 'drawing_bbox_m' in s
+                  for L in front_lengths(s, ents, u, med['out_bot'] - 0.1, med['out_top'] + 0.1)]   # the canopy edge
+        best = None
+        for g in groups:
+            if len(g) < 2 or not fronts:
+                continue
+            lo_ = min(a - sz / 2 for a, sz in g)
+            hi_ = max(a + sz / 2 for a, sz in g)
+            fl = min(fronts, key=lambda L: abs(L - (hi_ - lo_)))
+            err = abs(fl - (hi_ - lo_))
+            if err <= 0.25 and (best is None or err < best[0]):
+                best = (err, lo_, hi_, fl, len(g))
+        where = ', '.join(sorted({p['facade'] for p in ps}))
+        if not best:
+            notes.append(f"canopy on the {side} side seen in {where} ({med['depth']:.2f} m deep at {lvl:+.2f}): "
+                         f"no plan posts/hangers matching a front width in the {side} facade - left out")
+            continue
+        _, lo_, hi_, fl, n = best
+        d = med['depth']
+        if horiz:
+            pts = [(wall, lo_), (wall + sign * d, lo_), (wall + sign * d, hi_), (wall, hi_)]
+        else:
+            pts = [(lo_, wall), (lo_, wall + sign * d), (hi_, wall + sign * d), (hi_, wall)]
+        poly = Polygon(pts)
+        if not poly.exterior.is_ccw:
+            poly = Polygon(pts[::-1])
+        thick = statistics.mean([med['wall_top'] - med['wall_bot'], med['out_top'] - med['out_bot']])
+        out.append(element(f"{storey['id']}.canopy{side}", storey['id'], 'canopy', MAT['canopy'], poly, lvl, lvl + thick,
+                           f"side profile in {where}: {med['wall_bot']:+.2f}..{med['wall_top']:+.2f} at the wall, "
+                           f"{med['out_bot']:+.2f}..{med['out_top']:+.2f} at the edge (built flat at the mean)",
+                           f"{d:.2f} m deep ({where}); {hi_ - lo_:.2f} m wide from {n} plan posts/hangers, front "
+                           f"{fl:.2f} m in the {side} facade"))
+        notes.append(f"canopy on the {side} side: {hi_ - lo_:.2f} x {d:.2f} m at {lvl:+.2f}..{lvl + thick:+.2f} "
+                     f"(drawn sloping {med['wall_top'] - med['out_top']:+.2f} m to its edge; built flat)")
+    return out
 
 
 def main(project):
@@ -171,6 +348,11 @@ def main(project):
             notes.append(f"eaves: {sum(1 for e in out if 'eaves' in e['kind'])} ring(s) at {lo_:+.2f}..{hi_:+.2f} "
                          f"from roof plan {rv['id']}; the sloping roof is not built yet")
 
+    # 3. canopies: side profile from one facade, width/position from plan posts, checked against the front facade
+    fpath = os.path.join(pdir, 'geometry_facade.tsv')
+    extra = geom.load(fpath) if os.path.exists(fpath) else []
+    out += canopies(secs, ents + extra, u, ar['views'], views, els, order, notes)
+
     b['elements'] = els + out
     b['counts']['facade'] = len(out)
     b['counts']['elements'] = len(b['elements'])
@@ -183,5 +365,16 @@ def main(project):
         print('  ' + n)
 
 
+
+
+def candidate_layers(project):
+    """Layers the runner dumps to geometry_facade.tsv (canopy / steel names, any role but object and opening)."""
+    lm = json.load(open(os.path.join(ROOT, 'data', project, 'layermap.json'), encoding='utf-8'))
+    return [k for k, v in lm['layers'].items() if CANOPY_LAYERS.search(k) and v['role'] not in ('object', 'opening')]
+
+
 if __name__ == '__main__':
-    main(sys.argv[1])
+    if len(sys.argv) > 2 and sys.argv[2] == '--candidate-layers':
+        print('|'.join(candidate_layers(sys.argv[1])))
+    else:
+        main(sys.argv[1])
