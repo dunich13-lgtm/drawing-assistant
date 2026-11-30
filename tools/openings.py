@@ -163,6 +163,42 @@ def glazing_strips(segs, walls, gaps, tol=0.2):
     return out
 
 
+def strip_ends(g):
+    """The two short edges of a strip rectangle: [(p, q), (p, q)]."""
+    c = list(g['geom'].exterior.coords)[:4]
+    e = [(c[i], c[(i + 1) % 4]) for i in range(4)]
+    return sorted(e, key=lambda ab: math.dist(*ab))[:2]
+
+
+def corner_posts(strips, walls, reach=1.2):
+    """Two glazing strips at right angles whose ends are within `reach`: the corner between them is a post (drawn on
+    other layers, e.g. a steel / timber corner post). The post = the rectangle spanned by the two end edges in the
+    first strip's frame, minus any wall. Returns [(strip_a, strip_b, post polygon)]."""
+    out = []
+    for i, a in enumerate(strips):
+        for b in strips[i + 1:]:
+            if abs(a['axis'][0] * b['axis'][0] + a['axis'][1] * b['axis'][1]) > 0.1:
+                continue                                    # not at right angles
+            best = min(((ea, eb) for ea in strip_ends(a) for eb in strip_ends(b)),
+                       key=lambda p: math.dist(((p[0][0][0] + p[0][1][0]) / 2, (p[0][0][1] + p[0][1][1]) / 2),
+                                               ((p[1][0][0] + p[1][1][0]) / 2, (p[1][0][1] + p[1][1][1]) / 2)))
+            ea, eb = best
+            ma = ((ea[0][0] + ea[1][0]) / 2, (ea[0][1] + ea[1][1]) / 2)
+            mb = ((eb[0][0] + eb[1][0]) / 2, (eb[0][1] + eb[1][1]) / 2)
+            if math.dist(ma, mb) > reach:
+                continue
+            n, t = a['axis'], (-a['axis'][1], a['axis'][0])
+            pts = [*ea, *eb]
+            us = [p[0] * t[0] + p[1] * t[1] for p in pts]
+            vs = [p[0] * n[0] + p[1] * n[1] for p in pts]
+            P = lambda u_, v_: (t[0] * u_ + n[0] * v_, t[1] * u_ + n[1] * v_)
+            post = Polygon([P(min(us), min(vs)), P(max(us), min(vs)), P(max(us), max(vs)), P(min(us), max(vs))])
+            post = post.difference(walls).difference(a['geom']).difference(b['geom'])
+            if post.area > 0.01:
+                out.append((a, b, post))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('project')
@@ -247,6 +283,9 @@ def main():
                     btree is not None and any(g['geom'].distance(blocks[i]['pt']) <= 0.6
                                               for i in btree.query(g['geom'].buffer(0.6)))):
                 gaps.append(g)
+        posts = corner_posts([g for g in gaps if g.get('glazing')], walls, )
+        for a_, b_, post in posts:
+            a_.setdefault('posts', []).append(post)
         cnt = collections.Counter()
         v = built_views[vid]
         for g in gaps:
@@ -288,7 +327,11 @@ def main():
                              'base': v['base'], 'top': v['top'],
                              'sill': sources['sill'][0], 'sill_source': sources['sill'][1],
                              'head': sources['head'][0], 'head_source': sources['head'][1],
-                             **({'glazing': True} if g.get('glazing') else {})})
+                             **({'glazing': True} if g.get('glazing') else {}),
+                             **({'posts': [[[round(x + (v['dx'] if v['moved'] else 0), 4), round(y + (v['dy'] if v['moved'] else 0), 4)]
+                                            for x, y in q.exterior.coords]
+                                           for p_ in g['posts'] for q in (getattr(p_, 'geoms', None) or [p_])]}
+                                if g.get('posts') else {})})
             cnt[kind] += 1
         summary[vid] = dict(cnt)
         if a.plot and vid in a.plot.split(','):

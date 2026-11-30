@@ -31,6 +31,17 @@ def test_terrace_edge_lines_are_not_glazing():
     assert openings.glazing_strips(segs, walls, []) == []
 
 
+def test_corner_post_joins_two_glazing_runs():
+    # Harmanli: glazing up the bay end (x -106.08..-105.6, y 17.26..18.12) and along the office
+    # (x -105.59..-103.29, y 18.6..19.09); the corner between them is a post
+    walls = unary_union([box(-106.2, 16.6, -105.6, 17.26), box(-103.29, 18.77, -102.3, 19.09)])
+    a = {'geom': box(-106.08, 17.26, -105.6, 18.12), 'axis': (1.0, 0.0)}
+    b = {'geom': box(-105.59, 18.6, -103.29, 19.09), 'axis': (0.0, 1.0)}
+    ((_, _, post),) = openings.corner_posts([a, b], walls)
+    x0, y0, x1, y1 = post.bounds
+    assert (round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)) == (-106.08, 18.12, -105.59, 19.09)
+
+
 if __name__ == '__main__':
     fs = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     bad = 0

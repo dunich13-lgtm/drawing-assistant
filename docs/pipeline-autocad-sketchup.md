@@ -183,7 +183,9 @@ Runs after `build_data.py`, adds its elements to `build.json` (re-runnable), ask
 - **Openings, glazing and sill labels (openings.py):** windows drawn only as two parallel lines in a wall gap
   (glazing on a view-line layer, also corner windows) are found when the strip is wall-thick (0.2-0.8 m), up to
   3.3 m long, starts at a wall end of the same thickness, AND has a sill label within 1.5 m or window/door evidence
-  within 0.6 m. 'ПП=68' labels next to a window set its sill (label beats the typical value; noted).
+  within 0.6 m. Two glazing runs at right angles (corner window) get a corner post between them (built as
+  wall, full height): the post is usually drawn on other layers and would leave the outline open.
+  'ПП=68' labels next to a window set its sill (label beats the typical value; noted).
 - **Cladding as per detail:** the section view titled 'вентилируема фасада' is dumped with its surroundings
   (`detail_cladding.tsv`); wall face -> insulation/membrane -> air gap -> panel measured from the layer lines;
   built as insulation + panel layers with the air gap empty.

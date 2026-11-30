@@ -226,6 +226,11 @@ def main():
                 pieces.append(('sill', o['base'], o['base'] + o['sill'], o['sill_source']))
             if o['base'] + o['head'] < o['top'] - 0.001:
                 pieces.append(('lintel', o['base'] + o['head'], o['top'], o['head_source']))
+            for k_, post in enumerate(o.get('posts', [])):   # corner post between two glazing runs: full wall height
+                elements.append({'id': f"{o['id']}.post{k_ + 1}", 'area': None, 'view': o['view'], 'kind': 'explicit:post',
+                                 'layer': o['wall_layer'], 'base': o['base'], 'top': o['top'], 'outline': post, 'holes': [],
+                                 'base_source': f"corner post between glazing runs at {o['id']} (drawn on non-wall layers)",
+                                 'height_source': f"wall top of {o['view']}"})
             for name, z0, z1, src in pieces:
                 elements.append({'id': f"{o['id']}.{name}", 'area': None, 'view': o['view'], 'kind': f'infill:{o["kind"]}',
                                  'layer': o['wall_layer'], 'base': round(z0, 4), 'top': round(z1, 4),
