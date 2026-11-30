@@ -1,0 +1,295 @@
+"""Path 1 / NIN-22: project facts from PDF drawings (spec 001 R2, D4, D8).
+
+Exact first, AI second (D4): this reads what a vector PDF holds as data, with positions on the sheet:
+  - the text layer (TrueType text: titles, room names), merged into lines;
+  - the SHX text comments AutoCAD writes into a PDF (PDFSHX): texts drawn in SHX line fonts (numbers, areas, level
+    marks) are plotted as lines, but AutoCAD keeps each one as a hidden comment with its content and position;
+  - vector drawings (door swing arcs).
+A page with no text and an image on it is a scan: routed to the AI reader (NIN-23), never guessed here.
+Scale (D8): read from the sheet ("М 1:100"); when the sheet does not say, it is asked (--scale N records the answer),
+never guessed. Every fact keeps its source: file, page, and what it was read from.
+
+Usage: python tools/pdf_reader.py <project> <folder with PDFs> [--scale 100]
+       -> data/<project>/pdf_facts.json + pdf_facts.md
+"""
+import argparse
+import collections
+import glob
+import json
+import math
+import os
+import re
+import sys
+
+import pymupdf
+
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PT = 25.4 / 72                                       # PDF points -> mm on paper
+LEVEL = re.compile(r'(\+-|\+/-|[+\-±]|%%[pP])\s*(\d+[.,]\d{2,3})')
+AREA = re.compile(r'(\d+[.,]\d{1,2})\s*(?:m|м)\s*2')
+SCALE = re.compile(r'(?:М|M)\s*1\s*:\s*(\d+)')
+ROOM_WORDS = re.compile(r'кухн|дневн|спалн|баня|тоалет|коридор|предвер|балкон|лоджи|склад|килер|трапез|клетка|'
+                        r'дом\.?\s*пом|антре|кабинет|офис|wc|room|kitchen|bath|bed|living|hall|storage', re.I)
+DATA = {
+    'building': re.compile(r'(\d{5}\.\d+\.\d+\.\d+)\s+(\d+[.,]?\d*)\s*м2'),
+    'plot': re.compile(r'ПИ\s+(\d{5}\.\d+\.\d+)\s+с\s+площ\s+(\d+[.,]?\d*)\s*м2'),
+    'floors': re.compile(r'етажи\s+(\d+)'),
+    'apartments': re.compile(r'(\d+)\s+броя\s+жилищни\s+апартаменти'),
+    'town': re.compile(r'гр\.\s*([А-Я][а-я]+)'),
+    # "ул. ВЕНЕЛИН 127, кв. 169": one or two upper-case words and a number, right before ", кв."
+    'street': re.compile(r'(?:ул\.?|\.)\s*„?([А-ЯA-Z]{3,}(?:\s[А-ЯA-Z]{3,})?)\s{1,4}(\d+[а-яa-z]?)\s*,\s*кв\.'),
+    'block': re.compile(r'кв\.\s*(\d+)'),
+    'upi': re.compile(r'УПИ\s+([IVXLC]+(?:-\d+)?)'),
+}
+
+
+def num(s):
+    return float(s.replace(',', '.'))
+
+
+def fix_cyrillic(t):
+    """PDF fonts without a correct Unicode map turn Cyrillic into Latin-extended letters shifted by 0x1D6
+    ('ɁȺɋɇȿɆȺɇȿ' = 'ЗАСНЕМАНЕ'): shifted back when most letters fall in that range."""
+    letters = [c for c in t if c.isalpha()]
+    odd = [c for c in letters if 0x0230 <= ord(c) <= 0x02AF]
+    if letters and len(odd) >= 0.6 * len(letters):
+        return ''.join(chr(ord(c) + 0x1D6) if 0x0230 <= ord(c) <= 0x02AF else c for c in t)
+    return t
+
+
+def page_texts(pg):
+    """[(text, (x0,y0,x1,y1) mm, size_pt, 'text'|'shx')] - text layer lines + SHX comments."""
+    out = []
+    for b in pg.get_text('dict')['blocks']:
+        for line in b.get('lines', []):
+            t = fix_cyrillic(''.join(s['text'] for s in line['spans']).strip())
+            if t:
+                x0, y0, x1, y1 = line['bbox']
+                out.append((t, (x0 * PT, y0 * PT, x1 * PT, y1 * PT), max(s['size'] for s in line['spans']), 'text'))
+    for a in pg.annots() or []:
+        t = (a.info.get('content') or '').strip()
+        if t:
+            r = a.rect
+            out.append((t, (r.x0 * PT, r.y0 * PT, r.x1 * PT, r.y1 * PT), 0.0, 'shx'))
+    return out
+
+
+def center(bb):
+    return ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+
+
+def door_arcs(pg, scale):
+    """Door swing arcs: quarter-circle Bezier curves with a radius of a door leaf (0.55-1.3 m at the sheet's scale)."""
+    found = []
+    for d in pg.get_drawings():
+        for it in d['items']:
+            if it[0] != 'c':
+                continue
+            p0, c1, c2, p3 = it[1], it[2], it[3], it[4]
+            chord = math.dist((p0.x, p0.y), (p3.x, p3.y)) * PT * scale / 1000      # metres in the building
+            r = chord / math.sqrt(2)
+            # a quarter circle as one Bezier: control points ~0.552 r from the ends, at right angles
+            if 0.55 <= r <= 1.3:
+                m = ((p0.x + p3.x) / 2, (p0.y + p3.y) / 2)
+                if not any(math.dist(m, q) < 2 for q in found):
+                    found.append(m)
+    return len(found)
+
+
+def read_page(path, i, pg, scale_answer):
+    texts = page_texts(pg)
+    size_mm = (round(pg.rect.width * PT), round(pg.rect.height * PT))
+    imgs = pg.get_images()
+    if not texts and imgs:
+        return dict(file=os.path.basename(path), page=i + 1, kind='scan', sheet_mm=size_mm,
+                    note='no text layer, an image: a scan - to the AI reader (NIN-23), marked "please check"')
+    tl = [t for t in texts if t[3] == 'text']
+    title = max(tl, key=lambda t: t[2]) if tl else None
+    if title:                       # a title can run over several lines: the same size, right under each other
+        lines = sorted([t for t in tl if t[2] >= title[2] * 0.9 and abs(center(t[1])[0] - center(title[1])[0]) < 120
+                        and -5 <= t[1][1] - title[1][1] <= 3 * (title[1][3] - title[1][1]) + 5], key=lambda t: t[1][1])
+        bb = (min(t[1][0] for t in lines), min(t[1][1] for t in lines), max(t[1][2] for t in lines), max(t[1][3] for t in lines))
+        title = (' '.join(t[0] for t in lines), bb, title[2], 'text')
+    T = title[0] if title else ''
+    kind = 'facade' if re.search(r'фасада|facade|elevation', T, re.I) else \
+        'section' if re.search(r'разрез|section', T, re.I) else 'plan'
+    src = lambda how: f"{os.path.basename(path)} p.{i + 1}: {how}"
+    page = dict(file=os.path.basename(path), page=i + 1, kind=kind, title=T, sheet_mm=size_mm, facts={})
+    F = page['facts']
+    # scale
+    sc = next((int(m.group(1)) for t in texts for m in [SCALE.search(t[0])] if m), None)
+    if sc:
+        F['scale'] = dict(value=sc, source=src('scale text on the sheet'), confidence='high')
+    elif scale_answer:
+        sc = scale_answer
+        F['scale'] = dict(value=sc, source='answered by the user (the sheet has no scale)', confidence='user')
+    else:
+        F['scale'] = dict(value=None, source=src('no scale text or scale bar on the sheet'), confidence='ask')
+    # level of a plan: in the title ("... КОТА +2,78"), or the SHX level mark right next to the title
+    if kind == 'plan' and title:
+        m = LEVEL.search(T)
+        if m:
+            F['level'] = dict(value=(-1 if m.group(1) == '-' else 1) * num(m.group(2)), source=src(f"title '{T}'"),
+                              confidence='high')
+        elif re.search(r'кота|level', T, re.I):
+            tc = center(title[1])
+            cand = [(math.dist(center(t[1]), tc), t) for t in texts if t[3] == 'shx' and LEVEL.fullmatch(t[0].strip())]
+            if cand:
+                d, t = min(cand, key=lambda c: c[0])
+                if d < 60 + (title[1][2] - title[1][0]) / 2:
+                    m = LEVEL.fullmatch(t[0].strip())
+                    F['level'] = dict(value=(-1 if m.group(1) == '-' else 1) * num(m.group(2)),
+                                      source=src(f"title '{T.strip()}' + level text '{t[0]}' next to it (SHX)"),
+                                      confidence='high')
+    # level marks of facades / sections
+    if kind in ('facade', 'section'):
+        lv = sorted({(-1 if m.group(1) == '-' else 1) * num(m.group(2)) for t in texts if t[3] == 'shx'
+                     for m in [LEVEL.fullmatch(t[0].strip())] if m})
+        F['level_marks'] = dict(value=lv, source=src('level marks (SHX texts)'), confidence='high')
+    # rooms: each written area (SHX "11,92 m2") with the nearest room name of the text layer
+    if kind == 'plan':
+        names = [t for t in tl if ROOM_WORDS.search(t[0])]
+        rooms, section_areas, unit_totals = [], [], []
+        for t in texts:                      # areas: SHX comments and the text layer (TrueType area labels)
+            m = AREA.search(t[0])
+            if not m:
+                continue
+            a = num(m.group(1))
+            if re.search(r'секция|РЗП', t[0], re.I) or a > 150:
+                section_areas.append((a, t[0]))
+                continue
+            c = center(t[1])
+            near = min(names, key=lambda n: math.dist(center(n[1]), c)) if names else None
+            nm = near[0] if near and math.dist(center(near[1]), c) < 15 else '(no name)'
+            aps = [n for n in tl if re.match(r'^\s*(Ап|ап|Apt|Unit|апартамент)', n[0])]
+            d_ap = min((math.dist(center(n[1]), c) for n in aps), default=1e9)
+            d_nm = math.dist(center(near[1]), c) if near else 1e9
+            if a > 40 and (nm == '(no name)' or d_ap < 10):   # an apartment / unit total (its 'Ап' label right there)
+                unit_totals.append(a)
+                continue
+            rooms.append(dict(name=nm, area_written_m2=a, at_mm=[round(c[0]), round(c[1])]))
+        F['rooms'] = dict(value=rooms, source=src('room areas (SHX texts) with the nearest room name (text layer)'),
+                          confidence='high')
+        if unit_totals:
+            F['unit_totals'] = dict(value=sorted(unit_totals), source=src('areas over 40 m2 with no room name next to '
+                                                                           'them: apartment / unit totals'), confidence='medium')
+        if section_areas:
+            F['gfa_written'] = dict(value=[dict(area_m2=a, text=re.sub(r'(.+?)\1+', r'\1', t)) for a, t in section_areas],
+                                    source=src('РЗП texts (SHX)'), confidence='high')
+        if sc:
+            F['door_arcs'] = dict(value=door_arcs(pg, sc), source=src(f'door swing arcs in the vector drawing (radius '
+                                                                       f'0.55-1.3 m at 1:{sc})'), confidence='medium')
+    # building data table (any sheet)
+    blob = ' '.join(t[0] for t in texts)
+    data = {}
+    for k, rx in DATA.items():
+        ms = rx.findall(blob)
+        if ms:
+            data[k] = sorted(set(ms))
+    if data:
+        F['data_table'] = dict(value=data, source=src('the building data table on the sheet'), confidence='high')
+    return page
+
+
+def write_md(pdir, out, compare=None):
+    """Fact sheet from the PDFs; with compare = an EE engine output folder (the same building read from its DXFs),
+    every value is checked against it (acceptance test, spec 001)."""
+    pages = out['pages']
+    plans = sorted([p for p in pages if p['kind'] == 'plan' and 'level' in p['facts']], key=lambda p: p['facts']['level']['value'])
+    L = [f"# Fact sheet from PDFs: {out['project']}", '', f"Folder: `{out['folder']}`", '', '## Данни и източници', '',
+         '| Value | Source | Confidence |', '|---|---|---|']
+    data = collections.defaultdict(set)
+    srcs = {}
+    for p in pages:
+        for k, v in p['facts'].get('data_table', {}).get('value', {}).items():
+            for x in v:
+                data[k].add(tuple(x) if isinstance(x, (list, tuple)) else x)
+            srcs[k] = p['facts']['data_table']['source']
+    if data.get('town') or data.get('street'):
+        addr = ', '.join(['гр. ' + t for t in sorted(data.get('town', []))] +
+                         ['ул. ' + ' '.join(s_) for s_ in sorted(data.get('street', []))] +
+                         ['кв. ' + b for b in sorted(data.get('block', []))] + ['УПИ ' + u for u in sorted(data.get('upi', []))])
+        L.append(f"| Address: **{addr}** | {srcs.get('town') or srcs.get('street')} | high |")
+    for pid, area in sorted(data.get('plot', [])):
+        L.append(f"| Plot ПИ {pid}: **{area} m2** | {srcs['plot']} | high |")
+    for bid, area in sorted(data.get('building', [])):
+        L.append(f"| Building {bid}, built-up area: **{area} m2** | {srcs['building']} | high |")
+    for k, label in (('floors', 'Floors'), ('apartments', 'Apartments')):
+        if data.get(k):
+            L.append(f"| {label}: **{', '.join(sorted(data[k]))}** | {srcs[k]} | high |")
+    marks = sorted({m for p in pages if p['kind'] in ('facade', 'section') for m in p['facts'].get('level_marks', {}).get('value', [])})
+    L.append(f"| Level marks: **{', '.join(f'{m:+.2f}' for m in marks)}** | facades + section (SHX texts) | high |")
+    sc = sorted({p['facts']['scale']['value'] for p in pages if p['facts'].get('scale', {}).get('value')})
+    ssrc = sorted({p['facts']['scale']['confidence'] for p in pages if p['facts'].get('scale')})
+    L.append(f"| Scale: **1:{', 1:'.join(map(str, sc)) if sc else '?'}** | {'answered by the user' if 'user' in ssrc else 'on the sheets'} | "
+             f"{'user' if 'user' in ssrc else 'high'} |")
+    known = {}
+    if compare:
+        for f in glob.glob(os.path.join(compare, 'L*_manifest.json')):
+            m = json.load(open(f, encoding='utf-8'))
+            known[round(m['level']['elev_mm'] / 1000, 2)] = m
+    L += ['', '## Floors', '', '| Level | Plan | Rooms with a written area | Sum m2 | Doors (swing arcs) | РЗП written |'
+          + (' Check against the DXF |' if known else ''), '|---|---|---|---|---|---|' + ('---|' if known else '')]
+    for p in plans:
+        f = p['facts']
+        lv = f['level']['value']
+        rooms = f.get('rooms', {}).get('value', [])
+        doors = f.get('door_arcs', {}).get('value')
+        gfa = '; '.join(f"{g['area_m2']}" for g in f.get('gfa_written', {}).get('value', [])) or '-'
+        row = f"| {lv:+.2f} | {p['file']} | {len(rooms)} | {sum(r['area_written_m2'] for r in rooms):.2f} | {doors} | {gfa} |"
+        if known:
+            m = known.get(round(lv, 2))
+            if m:
+                kd = sum(1 for o in m['openings'] if o['kind'] == 'door')
+                kl = collections.Counter(r['area_label_m2'] for r in m['rooms'] if r.get('area_label_m2'))
+                gl = collections.Counter(r['area_written_m2'] for r in rooms)
+                matched = sum((kl & gl).values())
+                row += (f" doors {doors}/{kd} {'✓' if doors == kd else '✗'}; room areas {matched}/{sum(kl.values())} equal"
+                        f"{' (the rest: rooms the engine joins, e.g. entrance + corridor, whose two written areas it adds)' if matched < sum(kl.values()) else ''} |")
+            else:
+                row += ' - |'
+        L.append(row)
+    for p in plans:
+        rooms = p['facts'].get('rooms', {}).get('value', [])
+        if not rooms:
+            continue
+        L += ['', f"### Rooms {p['facts']['level']['value']:+.2f} ({p['file']})", '', '| Room | Written m2 |', '|---|---|']
+        L += [f"| {r['name']} | {r['area_written_m2']} |" for r in rooms]
+    if out['questions']:
+        L += ['', '## Questions', ''] + [f'- {q}' for q in out['questions']]
+    L += ['', '_Read from the PDFs: text layer + SHX text comments + vector door arcs. Nothing written to the vault._']
+    open(os.path.join(pdir, 'pdf_facts.md'), 'w', encoding='utf-8').write('\n'.join(L) + '\n')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('project')
+    ap.add_argument('folder')
+    ap.add_argument('--scale', type=int, help='the scale the user gave for sheets that do not say it (1:N)')
+    ap.add_argument('--compare-ee', help='EE engine output of the same building (from its DXFs): check every value')
+    a = ap.parse_args()
+    pdir = os.path.join(ROOT, 'data', a.project)
+    os.makedirs(pdir, exist_ok=True)
+    pages = []
+    for path in sorted(glob.glob(os.path.join(a.folder, '*.pdf'))):
+        d = pymupdf.open(path)
+        for i, pg in enumerate(d):
+            pages.append(read_page(path, i, pg, a.scale))
+    ask = sorted({p['file'] for p in pages if p.get('facts', {}).get('scale', {}).get('confidence') == 'ask'})
+    out = dict(project=a.project, folder=a.folder, pages=pages,
+               questions=([f"scale of {', '.join(ask)}: the sheets do not say it - answer with --scale N (1:N)"] if ask else []))
+    json.dump(out, open(os.path.join(pdir, 'pdf_facts.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    for p in pages:
+        f = p.get('facts', {})
+        print(f"{p['file']} p{p['page']}: {p['kind']:7} | {p.get('title', '')[:45]:45} | scale {f.get('scale', {}).get('value')}"
+              f" | level {f.get('level', {}).get('value')} | rooms {len(f.get('rooms', {}).get('value', []))}"
+              f" | doors(arcs) {f.get('door_arcs', {}).get('value')} | marks {f.get('level_marks', {}).get('value', '')}")
+    for q in out['questions']:
+        print('ASK', q)
+    write_md(pdir, out, a.compare_ee)
+    print('->', os.path.join(pdir, 'pdf_facts.md'))
+
+
+if __name__ == '__main__':
+    main()

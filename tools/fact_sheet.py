@@ -252,7 +252,7 @@ def vault_note(project, vault, name, overwrite=False):
     first = archs[0] if archs else ''
     title, aname = (first.split(' ', 1) + [''])[:2] if first else ('', '')
     rooms = v('rooms') or []
-    residential = any(re.search(r'Ап\.', r['name']) for r in rooms) or v('residential_floors')
+    residential = any(re.search(r'\bАп\.', r['name']) for r in rooms) or v('residential_floors')
     fm = {
         'project_name': None, 'address': '; '.join(v('address') or []) or None, 'investor': None, 'discipline': None,
         'permit_ref': ', '.join(v('plot_id') or []) or None,
