@@ -4,7 +4,7 @@ Exact first, AI second (D4): this reads what a vector PDF holds as data, with po
   - the text layer (TrueType text: titles, room names), merged into lines;
   - the SHX text comments AutoCAD writes into a PDF (PDFSHX): texts drawn in SHX line fonts (numbers, areas, level
     marks) are plotted as lines, but AutoCAD keeps each one as a hidden comment with its content and position;
-  - vector drawings (door swing arcs).
+  - vector drawings (door swing arcs; windows: their tags and the drawings on window layers).
 A page with no text and an image on it is a scan: routed to the AI reader (NIN-23), never guessed here.
 Scale (D8): read from the sheet ("М 1:100"); when the sheet does not say, it is asked (--scale N records the answer),
 never guessed. Every fact keeps its source: file, page, and what it was read from.
@@ -22,6 +22,9 @@ import re
 import sys
 
 import pymupdf
+from shapely.geometry import LineString
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,6 +54,8 @@ def num(s):
 def fix_cyrillic(t):
     """PDF fonts without a correct Unicode map turn Cyrillic into Latin-extended letters shifted by 0x1D6
     ('ɁȺɋɇȿɆȺɇȿ' = 'ЗАСНЕМАНЕ'): shifted back when most letters fall in that range."""
+    if t and all(0x10 <= ord(c) <= 0x1C or c in ' ,.' for c in t):     # digits of the same broken fonts: chr(0x14)+chr(0x18)+chr(0x13) = '150'
+        return ''.join(chr(ord(c) + 0x1D) if 0x10 <= ord(c) <= 0x1C else c for c in t)
     letters = [c for c in t if c.isalpha()]
     odd = [c for c in letters if 0x0230 <= ord(c) <= 0x02AF]
     if letters and len(odd) >= 0.6 * len(letters):
@@ -95,6 +100,98 @@ def door_arcs(pg, scale):
                 if not any(math.dist(m, q) < 2 for q in found):
                     found.append(m)
     return len(found)
+
+
+WIN_LAYER = re.compile(r'window|прозор|fenster|finestr|ventan|fen[eê]tre|дограм|dograma|glaz|остъкл', re.I)
+MARKER_LAYER = re.compile(r'marker|tag|mark|text|dim', re.I)
+
+
+def segments(d):
+    """Straight pieces of one PDF drawing (lines, rectangles, quads), in mm on the paper."""
+    for it in d['items']:
+        if it[0] == 'l':
+            pts = [it[1], it[2]]
+        elif it[0] == 're':
+            r = it[1]
+            pts = [pymupdf.Point(r.x0, r.y0), pymupdf.Point(r.x1, r.y0), pymupdf.Point(r.x1, r.y1), pymupdf.Point(r.x0, r.y1), pymupdf.Point(r.x0, r.y0)]
+        elif it[0] == 'qu':
+            q = it[1]
+            pts = [q.ul, q.ur, q.lr, q.ll, q.ul]
+        else:
+            continue
+        for a, b in zip(pts, pts[1:]):
+            yield (a.x * PT, a.y * PT, b.x * PT, b.y * PT)
+
+
+def window_tags(pg, texts):
+    """Window tags: two numbers (width over height, '180' / '150') split by a line on a window layer (the marker
+    leader). Door tags have their leaders on door layers, so they are not counted."""
+    segs = [LineString([(a, b), (c, e)]) for d in pg.get_drawings() if WIN_LAYER.search(d.get('layer') or '')
+            for a, b, c, e in segments(d)]
+    if not segs:
+        return None
+    tree = STRtree(segs)
+    nums = [t for t in texts if re.fullmatch(r'\d{2,3}', t[0].strip())]
+    used, n = set(), 0
+    for i, a in enumerate(nums):
+        if i in used:
+            continue
+        ca = center(a[1])
+        h = min(a[1][2] - a[1][0], a[1][3] - a[1][1])          # text height (works for turned text too)
+        best = min(((math.dist(ca, center(b[1])), j) for j, b in enumerate(nums) if j > i and j not in used),
+                   default=None)
+        if not best or best[0] >= 3 * h:
+            continue
+        link = LineString([ca, center(nums[best[1]][1])])
+        if any(segs[k].intersects(link) for k in tree.query(link)):
+            used |= {i, best[1]}
+            n += 1
+    return n
+
+
+def window_bodies(pg, scale):
+    """Windows drawn on window layers: the lines grouped into pieces (0.05 m apart at most); a piece 0.4-6 m long and
+    at most 1 m deep is a window. Tag leaders across a window can join two windows: lines across the piece longer than
+    0.5 m are dropped and the rest regrouped once. A glazed run drawn as one long line is NOT counted (the tags are)."""
+    k = scale / 1000                                         # mm on paper -> m in the building
+    S = [LineString([(a * k, b * k), (c * k, e * k)]) for d in pg.get_drawings()
+         if WIN_LAYER.search(d.get('layer') or '') and not MARKER_LAYER.search(d.get('layer') or '')
+         for a, b, c, e in segments(d) if math.hypot(c - a, e - b) * k > 0.005]
+    if not S:
+        return None
+    ang = lambda l: math.atan2(l.coords[1][1] - l.coords[0][1], l.coords[1][0] - l.coords[0][0]) % math.pi
+
+    def groups(lines):
+        u = unary_union([l.buffer(0.05) for l in lines])
+        G = list(getattr(u, 'geoms', [u]))
+        out = [[] for _ in G]
+        for l in lines:
+            p = l.interpolate(0.5, normalized=True)
+            out[min(range(len(G)), key=lambda i: G[i].distance(p))].append(l)
+        return out
+
+    def measure(mem):
+        w = collections.Counter()
+        for l in mem:
+            w[round(math.degrees(ang(l)) / 5) * 5 % 180] += l.length
+        a = math.radians(w.most_common(1)[0][0])
+        ux, uy = math.cos(a), math.sin(a)
+        par = [l for l in mem if abs(math.sin(ang(l) - a)) < 0.17]
+        al = [x * ux + y * uy for l in par for x, y in l.coords]
+        ac = [-x * uy + y * ux for l in par for x, y in l.coords]
+        return a, max(al) - min(al), max(ac) - min(ac)
+
+    n, todo = 0, [(g, 0) for g in groups(S)]
+    while todo:
+        mem, depth = todo.pop()
+        a, length, depth_m = measure(mem)
+        if 0.4 <= length <= 6.0 and depth_m <= 1.0:
+            n += 1
+        elif depth == 0:
+            rest = [l for l in mem if not (abs(math.sin(ang(l) - a)) > 0.98 and l.length > 0.5)]
+            if len(rest) < len(mem):
+                todo += [(g, 1) for g in groups(rest)]
+    return n
 
 
 def read_page(path, i, pg, scale_answer):
@@ -180,6 +277,16 @@ def read_page(path, i, pg, scale_answer):
         if sc:
             F['door_arcs'] = dict(value=door_arcs(pg, sc), source=src(f'door swing arcs in the vector drawing (radius '
                                                                        f'0.55-1.3 m at 1:{sc})'), confidence='medium')
+        tags = window_tags(pg, texts)
+        bodies = window_bodies(pg, sc) if sc else None
+        if tags is not None or bodies is not None:
+            n = tags if tags else bodies
+            agree = tags is not None and bodies is not None and tags == bodies
+            F['windows'] = dict(value=n, tags=tags, bodies=bodies,
+                                source=src('window tags (width/height split by a window-layer line)' if tags else
+                                           'window-layer drawings grouped into windows'),
+                                confidence='high' if agree else 'medium',
+                                note=None if agree else f'tags {tags}, drawn windows {bodies}: please check')
     # building data table (any sheet)
     blob = ' '.join(t[0] for t in texts)
     data = {}
@@ -229,15 +336,18 @@ def write_md(pdir, out, compare=None):
         for f in glob.glob(os.path.join(compare, 'L*_manifest.json')):
             m = json.load(open(f, encoding='utf-8'))
             known[round(m['level']['elev_mm'] / 1000, 2)] = m
-    L += ['', '## Floors', '', '| Level | Plan | Rooms with a written area | Sum m2 | Doors (swing arcs) | РЗП written |'
-          + (' Check against the DXF |' if known else ''), '|---|---|---|---|---|---|' + ('---|' if known else '')]
+    L += ['', '## Floors', '', '| Level | Plan | Rooms with a written area | Sum m2 | Doors (swing arcs) | Windows (tags / drawn) | РЗП written |'
+          + (' Check against the DXF |' if known else ''), '|---|---|---|---|---|---|---|' + ('---|' if known else '')]
     for p in plans:
         f = p['facts']
         lv = f['level']['value']
         rooms = f.get('rooms', {}).get('value', [])
         doors = f.get('door_arcs', {}).get('value')
         gfa = '; '.join(f"{g['area_m2']}" for g in f.get('gfa_written', {}).get('value', [])) or '-'
-        row = f"| {lv:+.2f} | {p['file']} | {len(rooms)} | {sum(r['area_written_m2'] for r in rooms):.2f} | {doors} | {gfa} |"
+        w = f.get('windows', {})
+        wins = w.get('value')
+        wtxt = f"{wins} ({w.get('tags')} / {w.get('bodies')})" if w else '-'
+        row = f"| {lv:+.2f} | {p['file']} | {len(rooms)} | {sum(r['area_written_m2'] for r in rooms):.2f} | {doors} | {wtxt} | {gfa} |"
         if known:
             m = known.get(round(lv, 2))
             if m:
@@ -245,7 +355,9 @@ def write_md(pdir, out, compare=None):
                 kl = collections.Counter(r['area_label_m2'] for r in m['rooms'] if r.get('area_label_m2'))
                 gl = collections.Counter(r['area_written_m2'] for r in rooms)
                 matched = sum((kl & gl).values())
-                row += (f" doors {doors}/{kd} {'✓' if doors == kd else '✗'}; room areas {matched}/{sum(kl.values())} equal"
+                kw = sum(1 for o in m['openings'] if o['kind'] in ('window', 'vent'))     # the engine calls roof-space windows vents
+                vents = ' (vents in the engine)' if any(o['kind'] == 'vent' for o in m['openings']) else ''
+                row += (f" doors {doors}/{kd} {'✓' if doors == kd else '✗'}; windows {wins}/{kw}{vents} {'✓' if wins == kw else '✗'}; room areas {matched}/{sum(kl.values())} equal"
                         f"{' (the rest: rooms the engine joins, e.g. entrance + corridor, whose two written areas it adds)' if matched < sum(kl.values()) else ''} |")
             else:
                 row += ' - |'
@@ -258,7 +370,7 @@ def write_md(pdir, out, compare=None):
         L += [f"| {r['name']} | {r['area_written_m2']} |" for r in rooms]
     if out['questions']:
         L += ['', '## Questions', ''] + [f'- {q}' for q in out['questions']]
-    L += ['', '_Read from the PDFs: text layer + SHX text comments + vector door arcs. Nothing written to the vault._']
+    L += ['', '_Read from the PDFs: text layer + SHX text comments + vector door arcs + window tags and window-layer drawings. Nothing written to the vault._']
     open(os.path.join(pdir, 'pdf_facts.md'), 'w', encoding='utf-8').write('\n'.join(L) + '\n')
 
 
@@ -284,7 +396,7 @@ def main():
         f = p.get('facts', {})
         print(f"{p['file']} p{p['page']}: {p['kind']:7} | {p.get('title', '')[:45]:45} | scale {f.get('scale', {}).get('value')}"
               f" | level {f.get('level', {}).get('value')} | rooms {len(f.get('rooms', {}).get('value', []))}"
-              f" | doors(arcs) {f.get('door_arcs', {}).get('value')} | marks {f.get('level_marks', {}).get('value', '')}")
+              f" | doors(arcs) {f.get('door_arcs', {}).get('value')} | windows {f.get('windows', {}).get('value')} | marks {f.get('level_marks', {}).get('value', '')}")
     for q in out['questions']:
         print('ASK', q)
     write_md(pdir, out, a.compare_ee)
