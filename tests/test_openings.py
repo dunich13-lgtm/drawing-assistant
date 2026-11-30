@@ -25,6 +25,15 @@ def test_corner_window_drawn_as_glazing_lines_is_found():
     assert len(found) == 1 and abs(found[0]['length'] - 2.3) < 1e-6 and abs(found[0]['thickness'] - 0.47) < 1e-6
 
 
+def test_glazing_is_trimmed_to_the_masonry():
+    # wall 0.3 thick (y 0..0.3); the glazing lines span 0.47 (wall + outer insulation zone drawn on other layers)
+    walls = unary_union([box(0, 0, 0.5, 3), box(2.8, 0.0, 6, 0.3)])
+    segs = [((0.5, -0.17), (2.8, -0.17)), ((0.5, 0.3), (2.8, 0.3))]
+    (g,) = openings.glazing_strips(segs, walls, [])
+    x0, y0, x1, y1 = g['geom'].bounds
+    assert abs(y0 - 0.0) < 1e-6 and abs(y1 - 0.3) < 1e-6           # flush with the wall, nothing sticks out
+
+
 def test_terrace_edge_lines_are_not_glazing():
     walls = unary_union([box(0, 0, 0.5, 3)])
     segs = [((0.5, 0.0), (9.5, 0.0)), ((0.5, 0.24), (9.5, 0.24))]       # 9 m long: an edge, not an opening
@@ -40,6 +49,13 @@ def test_corner_post_joins_two_glazing_runs():
     ((_, _, post),) = openings.corner_posts([a, b], walls)
     x0, y0, x1, y1 = post.bounds
     assert (round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)) == (-106.08, 18.12, -105.59, 19.09)
+    # trimmed to the masonry, the post is an L inside both walls: nothing past either wall face
+    a2 = {'geom': box(-106.08, 17.26, -105.79, 18.12), 'axis': (1.0, 0.0)}
+    b2 = {'geom': box(-105.59, 18.78, -103.29, 19.09), 'axis': (0.0, 1.0)}
+    ((_, _, post2),) = openings.corner_posts([a2, b2], walls)
+    from shapely.geometry import Point
+    assert not post2.covers(Point(-105.7, 18.4))                    # the outer corner stays open (outside)
+    assert post2.covers(Point(-105.9, 18.4)) and post2.covers(Point(-105.7, 18.9))
 
 
 if __name__ == '__main__':

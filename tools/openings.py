@@ -155,7 +155,15 @@ def glazing_strips(segs, walls, gaps, tol=0.2):
             mids = [P(lo, d / 2), P(hi, d / 2)]
             touch = [e for e in ends for m in mids if math.dist(e['m'], m) <= 0.1 and abs(e['len'] - abs(d)) <= tol]
             if touch:
-                cands.append({'geom': rect, 'length': hi - lo, 'thickness': abs(d), 'axis': n, 'glazing': True})
+                # the glazing lines often span the whole drawn wall incl. its outer insulation zone (which is not on a
+                # wall layer): the window is as thick as the masonry it sits in -> trim it to the wall end's width
+                e = touch[0]
+                vs = sorted(((p[0] - a1[0]) * n[0] + (p[1] - a1[1]) * n[1]) for p in (e['a'], e['b']))
+                w0, w1 = max(vs[0], min(0.0, d)), min(vs[1], max(0.0, d))
+                if w1 - w0 >= 0.1:
+                    rect = Polygon([P(lo, w0), P(hi, w0), P(hi, w1), P(lo, w1)])
+                    cands.append({'geom': rect, 'length': hi - lo, 'thickness': w1 - w0, 'axis': n, 'glazing': True,
+                                  'span': (w0, w1), 'origin': a1})
     out = []
     for c in sorted(cands, key=lambda c: -c['geom'].area):          # one strip per place: the widest pair
         if all(c['geom'].intersection(o['geom']).area < 0.3 * c['geom'].area for o in out):
@@ -192,7 +200,17 @@ def corner_posts(strips, walls, reach=1.2):
             us = [p[0] * t[0] + p[1] * t[1] for p in pts]
             vs = [p[0] * n[0] + p[1] * n[1] for p in pts]
             P = lambda u_, v_: (t[0] * u_ + n[0] * v_, t[1] * u_ + n[1] * v_)
-            post = Polygon([P(min(us), min(vs)), P(max(us), min(vs)), P(max(us), max(vs)), P(min(us), max(vs))])
+            box_ = Polygon([P(min(us), min(vs)), P(max(us), min(vs)), P(max(us), max(vs)), P(min(us), max(vs))])
+            # an L flush with both walls: the box, but only within each strip's wall band (its thickness, extended
+            # along its length) - nothing sticks out past either wall face
+            def band(g):
+                c = list(g['geom'].exterior.coords)[:4]
+                (p0, p1), (q0, q1) = strip_ends(g)
+                ln = LineString([((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2), ((q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2)])
+                L = ln.length or 1
+                dx, dy = (ln.coords[1][0] - ln.coords[0][0]) / L * 50, (ln.coords[1][1] - ln.coords[0][1]) / L * 50
+                return Polygon([(x - dx, y - dy) for x, y in (p0, p1)] + [(x + dx, y + dy) for x, y in (p1, p0)]).convex_hull
+            post = box_.intersection(band(a).union(band(b)))
             post = post.difference(walls).difference(a['geom']).difference(b['geom'])
             if post.area > 0.01:
                 out.append((a, b, post))
