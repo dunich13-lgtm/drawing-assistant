@@ -48,7 +48,8 @@ RULES = [
     ('opening', 'doors', r'door|врат|tür|tuer'),
     ('opening', 'windows', r'window|win\b|прозор|fenster|дограм|dograma|glaz'),
     ('object', 'walls / structure', r'wall|стен|wand|mauer|\btwa\b|-twa|tragw|зид|beton|бетон|стоманобет|stb\b|-stb|concrete|\brc\b|column|колон|stütz|slab|плоч|plocha|decke|struct|констр|tuhla|тухла|muro|pared'),
-    ('object', 'stairs / roof', r'стълб|stair|treppe|stiege|покрив|roof|dach|escaler'),
+    ('stairs', 'stairs', r'стълб|stair|treppe|stiege|escaler|scala'),
+    ('object', 'roof', r'покрив|roof|dach'),
     ('object', 'objects / installation', r'object|обект|skulpt|скулпт|install|инстал|massing|volume|обем|building|сград'),
     # Last on purpose: a wall hatch ("A-WALL-HATCH") must stay an object; only other hatches are finishes/patterns.
     ('ignore', 'hatch for finishes / patterns', r'hatch|щрих|штрих|schraff|pattern|насти'),
@@ -152,6 +153,7 @@ def propose(project):
                           'level_marks': 'level marks used for heights - not built',
                           'section_cut': 'section cut lines (A-A) linking plans to sections - not built',
                           'section_view': 'linework of sections / elevations, read for heights - not built',
+                          'stairs': 'stair geometry in plans: flights, treads, landings - built step by step (NIN-14)',
                           'ignore': 'never built', 'unknown': 'ASK THE USER before building'}}
 
     questions = []
@@ -180,7 +182,8 @@ def propose(project):
           f"level marks: {len(levels)} · height labels (H=...): {len(height_labels)} · "
           f"section/elevation titles: {len(views)}", '',
           '## Layers by proposed role']
-    for role in ('object', 'opening', 'annotation', 'level_marks', 'section_cut', 'section_view', 'unknown', 'ignore'):
+    for role in ('object', 'stairs', 'opening', 'annotation', 'level_marks', 'section_cut', 'section_view', 'unknown',
+                 'ignore'):
         if by_role[role]:
             md += [f'### {role} ({len(by_role[role])})', *[f'- {s}' for s in by_role[role]], '']
     md += ['## Questions for you', *[f'{i}. {q}' for i, q in enumerate(questions, 1)]]

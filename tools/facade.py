@@ -104,8 +104,28 @@ def eave_band(secs, ents, u, floor):
     return lo, hi, [f[2] for f in found], [f[3] for f in found]
 
 
+COMPASS8 = [('NW', r'северо-?запад|severozapad|north-?west|nord-?west|nordovest|noroeste|nord-?ouest'),
+            ('NE', r'северо-?изток|severoiztok|north-?east|nord-?ost|nordest|noreste|nord-?est'),
+            ('SW', r'юго-?запад|jugozapad|south-?west|süd-?west|sud-?ovest|suroeste|sud-?ouest'),
+            ('SE', r'юго-?изток|jugoiztok|south-?east|süd-?ost|sud-?est|sureste')] + COMPASS
+ANGLE = {'N': 0, 'NE': 45, 'E': 90, 'SE': 135, 'S': 180, 'SW': 225, 'W': 270, 'NW': 315}
+PLAN_UP = 'N'      # the compass direction at the top of the plan sheets (building_answers.json 'plan_up'; default N)
+
+
+def compass(title):
+    return next((k for k, rx in COMPASS8 if re.search(rx, title, re.I)), None)
+
+
 def orient(title):
-    return next((k for k, rx in COMPASS if re.search(rx, title, re.I)), None)
+    """The plan side (N = top of the sheet, E = right, S, W) a facade titled e.g. 'Фасада Северозапад' shows, with the
+    plans' own north (PLAN_UP) taken into account. None when the facade is not along a plan side."""
+    c = compass(title)
+    if not c:
+        return None
+    a = (ANGLE[c] - ANGLE[PLAN_UP]) % 360
+    if min(a % 90, 90 - a % 90) > 10:
+        return None
+    return ['N', 'E', 'S', 'W'][round(a / 90) % 4]
 
 
 def closed_rings(ents, u, near=0.3):
@@ -492,9 +512,13 @@ def sloping_roof(roof, secs, ents, u, band, els, order, rv, notes, shift=(0.0, 0
         ctop = tops.most_common(1)[0][0]
         x0, y0, x1, y1 = rv['bbox_m']
         n = 0
-        for lay, q in closed_rings(ents, u):
-            c = Polygon(q).buffer(0)
-            if not (0.15 <= c.area <= 4.0) or not all(x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1 for x, y in q):
+        rings_rp = [Polygon(q).buffer(0) for _, q in closed_rings(ents, u)
+                    if all(x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1 for x, y in q)]
+        for c in rings_rp:
+            if not (0.15 <= c.area <= 4.0):
+                continue
+            # a chimney has its flues drawn inside (smaller closed shapes); an empty rectangle is a roof window
+            if not any(o is not c and o.area < 0.6 * c.area and c.buffer(0.01).contains(o) for o in rings_rp):
                 continue
             c = translate(c, *shift)
             if not roof.contains(c.centroid) or any(c.equals_exact(o2, 0.02) for o2 in [Polygon(e['outline']) for e in out if 'chimney' in e['kind']]):
@@ -800,6 +824,39 @@ def detail_buildup(project, lm):
             '-> air gap -> panel)'}
 
 
+def roof_plan_from_title(project, ar_views, ents, u):
+    """A roof plan drawn only in view lines (no wall geometry) is not found as a view: use its title (a plan title with
+    roof words) and the view lines above it, within the size of the largest plan. -> pseudo view or None."""
+    import dwg_inventory as inv
+    import glob
+    plans = [v for v in ar_views if v['kind'] == 'plan']
+    if not plans:
+        return None
+    W = max(v['bbox_m'][2] - v['bbox_m'][0] for v in plans) * 1.15
+    H = max(v['bbox_m'][3] - v['bbox_m'][1] for v in plans) * 1.15
+    for path in glob.glob(os.path.join(ROOT, 'data', project, 'inventory', '*.tsv')):
+        for r in inv.load(path):
+            if r[0] != '*Model' or r[1] not in ('TEXT', 'MTEXT') or len(r) <= 7:
+                continue
+            t = inv.clean(r[7])
+            if not (ROOF_WORDS.search(t) and re.search(r'план|plan|grundriss|pianta|planta', t, re.I)) or len(t) > 80:
+                continue
+            tx, ty = (float(c) * u for c in r[5].split(',')[:2])
+            if any(v['bbox_m'][0] - 1 <= tx <= v['bbox_m'][2] + 1 and v['bbox_m'][1] - 1 <= ty <= v['bbox_m'][3] + 1
+                   for v in plans):
+                continue                                  # a roof title inside a floor plan (a note), not a view title
+            box_ = (tx - 0.75 * W, ty - 1.0, tx + 0.75 * W, ty + H)    # titles are not always centred
+            pts = [(x, y) for ax, ay, bx, by in lines_m(ents, u) for x, y in ((ax, ay), (bx, by))
+                   if box_[0] <= ax <= box_[2] and box_[1] <= ay <= box_[3] and box_[0] <= bx <= box_[2]
+                   and box_[1] <= by <= box_[3]]
+            if len(pts) < 20:
+                continue
+            xs, ys = zip(*pts)
+            return {'id': 'ROOF', 'kind': 'plan', 'bbox_m': [min(xs), min(ys), max(xs), max(ys)],
+                    'titles': [{'text': t, 'distance': 0.0}]}
+    return None
+
+
 def main(project):
     pdir = os.path.join(ROOT, 'data', project)
     J = lambda n: json.load(open(os.path.join(pdir, n), encoding='utf-8'))
@@ -810,6 +867,12 @@ def main(project):
     views = {v['id']: v for v in b['views']}
     order = sorted(views.values(), key=lambda v: v['base'])
     out, notes = [], []
+    global PLAN_UP
+    bans_p0 = os.path.join(pdir, 'building_answers.json')
+    PLAN_UP = (json.load(open(bans_p0, encoding='utf-8')) if os.path.exists(bans_p0) else {}).get('plan_up', 'N')
+    if any(compass(s_['title']) in ('NE', 'NW', 'SE', 'SW') for s_ in secs) and PLAN_UP == 'N':
+        notes.append('facades are named NE / NW / SE / SW but the north of the plans is not set (building_answers plan_up): '
+                     'facades not used for gutters / downpipes / canopies')
 
     # slab thickness, as used for the floor slabs
     t = next((round(e['top'] - e['base'], 4) for e in els if e['kind'] == 'slab'), None)
@@ -835,6 +898,11 @@ def main(project):
     sloped = False
     roof_views = [v for v in ar['views'] if v['kind'] == 'plan' and v['id'] not in views
                   and any(ROOF_WORDS.search(t_['text']) for t_ in v['titles'][:1])]
+    if not roof_views and ents:
+        rv_ = roof_plan_from_title(project, ar['views'], ents, u)
+        if rv_:
+            roof_views = [rv_]
+            notes.append(f"roof plan '{rv_['titles'][0]['text'][:40]}' drawn in view lines only: taken from its title")
     band = eave_band(secs, ents, u, top['base']) if ents else None
     if not roof_views:
         notes.append('eaves: no roof plan found (a plan titled roof / покрив) - left out')
@@ -846,9 +914,13 @@ def main(project):
         segs = [LineString([(ax, ay), (bx, by)]) for ax, ay, bx, by in lines_m(ents, u)
                 if x0 - 1 <= min(ax, bx) and max(ax, bx) <= x1 + 1 and y0 - 1 <= min(ay, by) and max(ay, by) <= y1 + 1
                 and (ax, ay) != (bx, by)]
-        blob = unary_union([s.buffer(0.03) for s in segs]) if segs else Polygon()
+        # the roof outline: the view lines joined across small gaps (<= 0.4 m: lines that stop short of a corner),
+        # every closed piece filled (wings can be drawn as separate roofs), then shrunk back
+        blob = unary_union([s.buffer(0.2) for s in segs]) if segs else Polygon()
         cand = polys(blob, 4.0)
-        roof = Polygon(max(cand, key=lambda p: p.area).exterior).buffer(-0.03, join_style='mitre') if cand else None
+        roof = (unary_union([Polygon(p.exterior) for p in cand]).buffer(-0.2, join_style='mitre') if cand else None)
+        if roof is not None and roof.is_empty:
+            roof = None
         # placement: the top storey's offset + k sheet steps (the plans are laid out at a fixed step)
         fp_top = footprint(els, top['id'])
         moved = [(v['dx'], v['dy']) for v in views.values() if v.get('moved') and not v.get('check') and (v['dx'] or v['dy'])]

@@ -238,7 +238,22 @@ def main():
                           'openings_note': 'UNVERIFIED: closed window-sized rectangles in this view (can be balcony or wall panels); not used as heights'})
         if a.plot and out_views[-1]['id'] in a.plot.split(','):
             plot_view(a.project, out_views[-1], g, k)
-    json.dump({'project': a.project, 'views': out_views, 'rejected_columns': rejected, 'marks_found': len(marks)},
+    # units check: every level scale calibrates to the same power of ten (e.g. 10.0 = a drawing in cm declared as mm)
+    units_check = None
+    sc = [v['scale'] for v in out_views if v['scale'] > 0]
+    if len(sc) >= 2:
+        med = statistics.median(sc)
+        p10 = round(math.log10(med))
+        if p10 != 0 and all(abs(x / 10 ** p10 - 1) <= 0.02 for x in sc):
+            true = k * 10 ** p10
+            name = next((u for u, f in inv.UNIT_TO_M.items() if abs(f / true - 1) < 1e-6), None)
+            if name:
+                units_check = {'units': name, 'factor': 10 ** p10, 'declared': pj.get('units'),
+                               'source': f'{len(sc)} level scales all read {med:.3f} drawing units per declared unit: '
+                                         f'the drawing is in {name}, not {pj.get("units")}'}
+                print(f"NOTE units: {units_check['source']}")
+    json.dump({'project': a.project, 'views': out_views, 'rejected_columns': rejected, 'marks_found': len(marks),
+               'units_check': units_check},
               open(os.path.join(pdir, 'sections.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f'level marks {len(marks)} | calibrated level scales {len(out_views)} | rejected columns {len(rejected)}')
     for v in out_views:

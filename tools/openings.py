@@ -217,6 +217,53 @@ def corner_posts(strips, walls, reach=1.2):
     return out
 
 
+TAG_MARK = re.compile(r'^(?:NO|NR|MARK|TYPE|TAG|ВИД|ТИП|МАРКА|ПОЗ|POS)\.?$', re.I)
+TAG_W = re.compile(r'^(?:HOR|W|WIDTH|B|BREITE|ШИРОЧИНА|ШИР|ШИРИНА)\.?$', re.I)
+TAG_H = re.compile(r'^(?:VER|H|HEIGHT|HÖHE|HOEHE|ВИСОЧИНА|ВИС|ВИСОКА)\.?$', re.I)
+TAG_SILL = re.compile(r'^(?:SILL|ПП|ПАРАПЕТ|BRH|BRÜSTUNG|PARAPET|SH)\.?$', re.I)
+
+
+def _cm(v):
+    """'145' -> 1.45 m, '220+60' -> 2.80 m, '1.45' -> 1.45 m; None if not a size."""
+    parts = re.findall(r'\d+(?:[.,]\d+)?', v or '')
+    if not parts or not re.fullmatch(r'\s*\d+(?:[.,]\d+)?(?:\s*\+\s*\d+(?:[.,]\d+)?)*\s*', v):
+        return None
+    tot = sum(float(x.replace(',', '.')) for x in parts)
+    return round(tot / 100 if tot > 10 else tot, 3)
+
+
+def opening_tags(project, k):
+    """Door / window tag blocks on the plans (attributes: mark, width, height, sill), e.g. No=П07 HOR=145 VER=205
+    SILL=80. Returns [{'pt', 'mark', 'kind', 'w', 'h', 'sill', 'text'}] in metres (drawing position)."""
+    out = []
+    for path in glob.glob(os.path.join(ROOT, 'data', project, 'inventory', '*.tsv')):
+        cur, prev = {}, None
+        rows = [r for r in inv.load(path) if r[1] == 'ATTRIB' and len(r) > 7]
+        def flush(c):
+            if 'w' in c and ('h' in c or 'mark' in c):
+                m = (c.get('mark') or '').strip()
+                kind = ('window' if re.match(r'^[ПпWwFf]', m) else 'door' if re.match(r'^[ВвBbDdTt]', m) else None)
+                out.append({'pt': c['pt'], 'mark': m, 'kind': kind, 'w': c['w'], 'h': c.get('h'), 'sill': c.get('sill'),
+                            'text': ' '.join(f"{t}={v}" for t, v in c['raw'])})
+        for r in rows:
+            tag, val = r[4], inv.clean(r[7])
+            field = ('mark' if TAG_MARK.match(tag) else 'w' if TAG_W.match(tag) else 'h' if TAG_H.match(tag)
+                     else 'sill' if TAG_SILL.match(tag) else None)
+            if field is None:
+                continue
+            if field in cur or r[0] != prev:                 # a new block starts
+                flush(cur)
+                cur = {'raw': []}
+            prev = r[0]
+            cur['raw'].append((tag, val))
+            cur[field] = val if field == 'mark' else _cm(val)
+            if field in ('mark', 'w') or 'pt' not in cur:
+                x, y = (float(c) * k for c in r[5].split(',')[:2])
+                cur['pt'] = Point(x, y)
+        flush(cur)
+    return [t for t in out if t['w']]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('project')
@@ -278,6 +325,17 @@ def main():
                         if math.dist((x1, y1), (x2, y2)) * k >= 0.4:
                             vsegs.append(((x1 * k, y1 * k), (x2 * k, y2 * k)))
     labels = sill_labels(a.project, k)
+    tags = opening_tags(a.project, k)
+    # attributes of mirrored blocks (extrusion -Z) come in the block's own coordinates: x is flipped. A tag outside
+    # every plan whose mirror lies in one is mirrored back.
+    pboxes = [v['bbox_m'] for v in ar['views'] if v['kind'] == 'plan']
+    inside = lambda x, y: any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in pboxes)
+    for t in tags:
+        if not inside(t['pt'].x, t['pt'].y) and inside(-t['pt'].x, t['pt'].y):
+            t['pt'] = Point(-t['pt'].x, t['pt'].y)
+    tags = [t for t in tags if inside(t['pt'].x, t['pt'].y)]
+    ttree = STRtree([t['pt'] for t in tags]) if tags else None
+    tag_used = collections.Counter()
     views_bbox = {v['id']: v['bbox_m'] for v in ar['views']}
 
     built_views = {v['id']: v for v in bd['views']}
@@ -315,6 +373,16 @@ def main():
                     kind = blk['kind']
             if g.get('glazing') and kind == 'passage':
                 kind = 'window'                                 # glazing lines across the gap: a window
+            # a tag block at this opening (mark / width / height / sill), its width matching the opening's length
+            tag = None
+            if ttree is not None:
+                c = g['geom'].centroid
+                near = [tags[i] for i in ttree.query(c.buffer(2.0)) if tags[i]['pt'].distance(c) <= 2.0
+                        and abs(tags[i]['w'] - g['length']) <= 0.12]
+                if near:
+                    tag = min(near, key=lambda t: (abs(t['w'] - g['length']), t['pt'].distance(c)))
+                    if tag['kind']:
+                        kind = tag['kind']
             sources = {}
             meas_kind = measured.get(kind) or (measured.get('door') if kind == 'passage' else None)
             for what in ('sill', 'head'):
@@ -328,7 +396,16 @@ def main():
                     sources[what] = (0.0, f'{kind}: starts at the floor')
                 else:
                     sources[what] = (None, f'not measurable in the drawing - ask (typical {kind} {what} is often {PROPOSAL[kind][what]:.2f})')
-            if kind == 'window' and labels:                       # a 'ПП=68' label at this window wins
+            if tag and tag['h']:                                   # the tag at this opening wins over typical values
+                sill = (tag['sill'] if kind == 'window' and tag['sill'] is not None else 0.0)
+                if kind == 'window' and tag['sill'] is None:
+                    sill = sources['sill'][0]
+                if sill is not None:
+                    src = f"tag '{tag['text']}' at the opening"
+                    sources['sill'] = (round(sill, 3), src if kind == 'window' else f'{kind}: starts at the floor ({src})')
+                    sources['head'] = (round(sill + tag['h'], 3), src)
+                    tag_used[kind] += 1
+            if kind == 'window' and labels and not (tag and tag['h']):   # a 'ПП=68' label at this window wins
                 c = g['geom'].centroid
                 lab = min(labels, key=lambda l: l[0].distance(c))
                 if lab[0].distance(c) <= 1.5:
@@ -354,6 +431,8 @@ def main():
         summary[vid] = dict(cnt)
         if a.plot and vid in a.plot.split(','):
             plot(a.project, vid, walls, [o for o in openings if o['view'] == vid], v)
+    if tags:
+        print(f"opening tags on the plans: {len(tags)}; used at {sum(tag_used.values())} openings {dict(tag_used)}")
     resolved = sum(1 for o in openings if o['sill'] is not None and o['head'] is not None)
     missing = sorted({f"{o['kind']}.{w}" for o in openings for w in ('sill', 'head') if o[w] is None})
     json.dump({'project': a.project, 'answers': ans, 'measured': measured, 'proposal': PROPOSAL, 'openings': openings,

@@ -205,6 +205,25 @@ def find_views(areas, texts, gap, title_dist):
                     break
             if v['kind'] != 'unknown':
                 break
+    # sparse plans (an attic: a few short walls and chimneys) break into pieces more than `gap` apart, and only the
+    # piece next to the title is named. An untitled piece joins a titled plan when together they are still no bigger
+    # than the largest titled plan (+15 %).
+    plans = [v for v in views if v['kind'] == 'plan' and v['titles']]
+    if plans:
+        W = max(v['geom'].bounds[2] - v['geom'].bounds[0] for v in plans) * 1.15
+        H = max(v['geom'].bounds[3] - v['geom'].bounds[1] for v in plans) * 1.15
+        loose = [v for v in views if v['kind'] == 'unknown' and not v['titles']]
+        for u in sorted(loose, key=lambda u: min(u['geom'].distance(p['geom']) for p in plans)):
+            fits = []
+            for p in plans:
+                x0, y0, x1, y1 = unary_union([box(*p['geom'].bounds), box(*u['geom'].bounds)]).bounds
+                if x1 - x0 <= W and y1 - y0 <= H:
+                    fits.append(((x1 - x0) * (y1 - y0), p))
+            if fits:
+                p = min(fits, key=lambda f: f[0])[1]
+                p['geom'] = unary_union([p['geom'], u['geom']])
+                p.setdefault('merged', []).append(u['id'])
+                views.remove(u)
     vt = STRtree([v['geom'] for v in views])
     owner = []
     for a in areas:

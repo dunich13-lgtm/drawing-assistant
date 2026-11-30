@@ -29,6 +29,8 @@ if (-not $confirmed) {
     Stop-For-User "confirm the layer map and project settings above (python tools\project_setup.py $Project --layer ... --profile ... then --confirm)"
 }
 Write-Output 'confirmed'
+# the drawing may have changed since the setup (-Refresh): read texts / blocks again too (layer map stays confirmed)
+if ($Refresh) { & (Join-Path $root 'tools\acad\acad_inventory_all.ps1') -Project $Project -DocNames $DocNames }
 
 Step '2 geometry from AutoCAD'
 $geoObj = Join-Path $data 'geometry_object.tsv'
@@ -44,6 +46,19 @@ if ([int]$warn -gt 0) { Stop-For-User 'a view probably holds several plans (see 
 
 Step '4 sections / facades (level scales)'
 Run @($py, (Join-Path $root 'tools\sections.py'), $Project)
+# the level marks may show the declared units are wrong (cm drawn but mm declared): fix from the drawing, redo 3 + 4
+$ufix = Json 'sections.json' "(d.get('units_check') or {}).get('units') or ''"
+if ($ufix) {
+    Write-Output "NOTE units corrected from the level marks: $ufix (see sections.json units_check)"
+    Run @($py, (Join-Path $root 'tools\project_setup.py'), $Project, '--units', $ufix)
+    Run @($py, (Join-Path $root 'tools\project_setup.py'), $Project, '--confirm')
+    Step '3 closed areas + views (again, right units)'
+    Run @($py, (Join-Path $root 'tools\areas.py'), $Project)
+    $warn = Json 'areas.json' "sum(1 for v in d['views'] if v.get('warning'))"
+    if ([int]$warn -gt 0) { Stop-For-User 'a view probably holds several plans (see WARNING above): rerun areas.py with a smaller --view-gap' }
+    Step '4 sections / facades (again)'
+    Run @($py, (Join-Path $root 'tools\sections.py'), $Project)
+}
 
 Step '4b measure in the drawing (slab thickness, typical openings)'
 Run @($py, (Join-Path $root 'tools\measure.py'), $Project)

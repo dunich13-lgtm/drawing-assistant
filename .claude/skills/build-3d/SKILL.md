@@ -25,8 +25,21 @@ Read the log (it is long: filter for `=== |STOP|NOTE|ASK|WARNING|built|checked|D
 the user, other = error (diagnose; AutoCAD "busy" → ask the user to press Esc, never retry in a loop).
 
 ## 2. When it stops (exit 10) — ask, record, rerun
-Ask ONLY what the stop names, all open points in one round, each with a recommended answer (the user may answer
-by voice: short, numbered, "yes" accepts the recommendation). Then record the answers and run step 1 again.
+BEFORE asking anything, look in the drawing yourself (a value the drawing holds is never a question). The tools read
+these automatically; if a stop still names a value, check the drawing for a source the tools missed and fix the tool
+generically (then rerun), rather than asking:
+| Value | Where the drawing holds it (in this order) |
+|---|---|
+| units | the declared units, checked against the level marks: if every level scale is off by 10/100/1000, the drawing's real units win (`sections.json` units_check, automatic) |
+| floor level | view title: "кота +2.80", or a signed level after a floor word ("ПЛАН ЕТАЖ +3.30", "СУТЕРЕН - 2.35") |
+| storey height | next plan level; sections / facades with level marks (calibrated level scales) |
+| opening size, kind, sill, head | 1. tag blocks at the opening (attributes mark/width/height/sill: No / HOR / VER / SILL, ВИД / ШИРОЧИНА / ВИСОЧИНА; П = window, В = door; "220+60" = 2.80; mirrored blocks handled) · 2. "ПП=68" labels next to a window · 3. identical openings measured in facades/sections · 4. only then: ask the typical value for what is left (say how many openings it covers) |
+| slab thickness | cut slabs in the section: closed areas, or two long parallel lines on a structure layer 8-50 cm apart |
+| roof, eaves, gutters, downpipes, canopies, cladding | roof plan + facades (pitch, levels, gutter lines), the ventilated-facade detail (build-up) |
+| windows drawn only as glazing lines, corner windows | glazing strips (two parallel lines, wall-thick, at a wall end, with a label or tag nearby) |
+When you do ask: all open points in one round, each with what the drawing does and does not show, how many elements
+the answer covers, and a recommended answer (the user may answer by voice: short, numbered, "yes" accepts the
+recommendation). Then record the answers and run step 1 again.
 
 | Stop | What to show the user | Record with |
 |---|---|---|

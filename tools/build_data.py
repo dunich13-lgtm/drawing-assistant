@@ -101,8 +101,25 @@ def footprint_fallback(elements, offsets, ref, failed, min_score):
                           'note': f'aligned to {ref} by footprint ({name}): {score:.0%} of its walls lie on the '
                                   f'reference walls; shapes matched only {m}/{n} - PLEASE CHECK'}
         else:
-            offsets[v]['note'] = (f'NOT aligned: shapes {m}/{n}, best footprint overlap {score:.0%} ({name}) - '
-                                  f'kept where drawn')
+            # sparse plans (an attic: a few short walls and chimneys) overlap the reference walls too little; when the
+            # plans are drawn at a fixed sheet step and exactly one step puts this plan inside the reference outline,
+            # use it
+            inside = []
+            if step:
+                for k in range(-12, 13):
+                    dx_, dy_ = k * step[0], k * step[1]
+                    tb = translate(f, dx_, dy_).bounds
+                    if (tb[0] >= rb[0] - 1 and tb[1] >= rb[1] - 1 and tb[2] <= rb[2] + 1 and tb[3] <= rb[3] + 1):
+                        inside.append((k, dx_, dy_))
+            if len(inside) == 1:
+                k, dx_, dy_ = inside[0]
+                offsets[v] = {'dx': round(dx_, 4), 'dy': round(dy_, 4), 'moved': True, 'check': True,
+                              'note': f'aligned to {ref} by the sheet step ({k} x {step}): the only step that puts the '
+                                      f'whole plan inside the reference outline; shapes matched only {m}/{n}, walls '
+                                      f'{score:.0%} - PLEASE CHECK'}
+            else:
+                offsets[v]['note'] = (f'NOT aligned: shapes {m}/{n}, best footprint overlap {score:.0%} ({name}) - '
+                                      f'kept where drawn')
 
 
 def main():

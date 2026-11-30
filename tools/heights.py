@@ -42,6 +42,9 @@ HEIGHT_LABEL = re.compile(r'^\s*[HhНн]\s*=\s*' + NUM + r'\s*$')
 BASE_LABEL = re.compile(r'^\s*(?:[ZzBb]|база|base)\s*=\s*' + NUM + r'\s*$', re.I)
 PM = r'(?:±|%%[pP]|\+/-)'
 TITLE_LEVEL = re.compile(r'(?:кота|kote|level|ниво|niveau|elev\.?)\s*(' + PM + r'|[+\-])?\s*(\d+[.,]\d{1,3})', re.I)
+# no keyword, but a floor word and an explicitly signed level with 2-3 decimals ('ПЛАН ЕТАЖ +3.30', 'СУТЕРЕН - 2.35')
+FLOOR_WORDS = r'(?:етаж|партер|сутерен|таван|мансард|floor|storey|basement|attic|ground|geschoss|keller|dach|piano|planta)'
+TITLE_LEVEL_SIGNED = re.compile(FLOOR_WORDS + r'.*?(' + PM + r'|[+\-])\s*(\d+[.,]\d{2,3})(?!\d)', re.I)
 
 
 def num(value, unit):
@@ -52,7 +55,7 @@ def num(value, unit):
 def title_level(views_titles):
     """Level of a view from its title, e.g. 'План етаж 2 / кота +2.80' -> 2.80; '%%P0.00' -> 0.0."""
     for t in views_titles:
-        m = TITLE_LEVEL.search(t['text'])
+        m = TITLE_LEVEL.search(t['text']) or TITLE_LEVEL_SIGNED.search(t['text'])
         if m:
             sign = -1.0 if (m.group(1) or '').strip() == '-' else 1.0
             return sign * float(m.group(2).replace(',', '.')), t['text']
