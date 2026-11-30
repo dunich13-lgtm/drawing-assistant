@@ -73,7 +73,7 @@ def views_to_export(project):
         bv = built[v['id']]
         out.append((f"plan_{level_text(lvl).replace(',', '.')}", 'plan', (x0 - 2, y0 - 6, x1 + 2, y1 + 2),
                     f"ПЛАН КОТА {level_text(lvl)}", v['titles'][0]['text'] if v['titles'] else '',
-                    (bv.get('dx', 0.0), bv.get('dy', 0.0))))           # stacked like Path 2: floors line up
+                    (bv.get('dx', 0.0), bv.get('dy', 0.0)), v['id']))   # stacked like Path 2: floors line up
     spath = os.path.join(pdir, 'sections.json')
     seen = []
     for s in (json.load(open(spath, encoding='utf-8'))['views'] if os.path.exists(spath) else []):
@@ -89,18 +89,18 @@ def views_to_export(project):
         title = tt[0]
         if re.search(r'разрез|section|schnitt', title, re.I):
             out.append((f"section_{len(seen)}", 'section', (x0, y0 - 6, x1, y1 + 2), f"РАЗРЕЗ {title}", title,
-                        (0.0, -s['zero_y_m'])))                       # ±0.00 at y = 0: y is the elevation
+                        (0.0, -s['zero_y_m']), None))                 # ±0.00 at y = 0: y is the elevation
             continue
         side = facade.orient(title)
         if not side:
             print(f"  skipped '{title}': not a facade along a plan side (no compass word, or the plans' north not set)")
             continue
         out.append((f"facade_{side}_{len(seen)}", 'facade', (x0, y0 - 6, x1, y1 + 2), f"ФАСАДА {SIDE_BG[side]}", title,
-                    (0.0, -s['zero_y_m'])))
+                    (0.0, -s['zero_y_m']), None))
     return out, k, pj
 
 
-def fix_copy(path, kind, title, scale_to_mm, label, shift_m=(0.0, 0.0), k=0.001):
+def fix_copy(path, kind, title, scale_to_mm, label, shift_m=(0.0, 0.0), k=0.001, ops=None, opening_layers=()):
     """The exported copy, made to read like the engine expects: mm, moved into place (floors stacked; facades and
     sections with ±0.00 at y = 0), and the engine-style title as the largest text."""
     doc = ezdxf.readfile(path)
@@ -131,9 +131,68 @@ def fix_copy(path, kind, title, scale_to_mm, label, shift_m=(0.0, 0.0), k=0.001)
     h = max(hs or [250.0]) * 1.5
     at = (min(xs or [0.0]), min(ys or [0.0]) - 3 * h)
     msp.add_text(title, height=h, dxfattribs={'layer': 'EE_TITLE', 'insert': at})
+    handed = add_openings(doc, ops, set(opening_layers)) if ops is not None else None
     doc.saveas(path)
+    if handed:
+        print(f"    handed over: {handed['door']} doors, {handed['window']} windows (standard blocks + W/H/sill tags)")
     print(f"  {os.path.basename(path)}: {kind}, title '{title}' (from '{label[:40]}')"
           + (f", scaled x{scale_to_mm:g} to mm" if abs(scale_to_mm - 1) > 1e-9 else ''))
+
+
+def add_openings(doc, ops, opening_layers):
+    """Path 2's doors and windows, handed over in the form the EE engine reads today (spec 001 D15, the 'hand over'
+    half): a standard door block (frame, leaf, swing arc) or window block at each opening, as wide as the opening
+    (windows as thick as the wall), plus a tag block (W / H / sill in cm). The original opening blocks of the copy are
+    removed so nothing is counted twice. Open passages get no block (the wall stays open there).
+    ops: Path 2 openings of this floor, outlines in metres in the copy's (stacked) coordinates."""
+    import math
+    from shapely.geometry import Polygon
+    msp = doc.modelspace()
+    for e in list(msp.query('INSERT')):
+        if e.dxf.layer in opening_layers:
+            msp.delete_entity(e)
+    if 'EE_DOOR' not in doc.blocks:
+        b = doc.blocks.new('EE_DOOR')                     # 1000 mm door: frame, 2 jambs, leaf, 90° swing
+        b.add_line((0, 0), (1000, 0)); b.add_line((0, -100), (0, 100)); b.add_line((1000, -100), (1000, 100))
+        b.add_line((0, 0), (0, 1000)); b.add_arc((0, 0), 1000, 0, 90)
+        w = doc.blocks.new('EE_WINDOW')                   # 1000 x 1000 mm window: frame faces + glass lines
+        for y in (-500, -50, 0, 50, 500):
+            w.add_line((0, y), (1000, y))
+        w.add_line((0, -500), (0, 500)); w.add_line((1000, -500), (1000, 500))
+        for name in ('D EE_TAG', 'W EE_TAG'):              # tag blocks: W / H / sill in cm (the engine's markers)
+            t = doc.blocks.new(name)
+            t.add_line((0, 0), (300, 0))
+            for i, tag in enumerate(('AC_MarkerText1', 'AC_MarkerText2', 'AC_MarkerText3')):
+                t.add_attdef(tag, (0, -150 * (i + 1)), dxfattribs={'height': 100})
+    for lay in ('EE_OPENING', 'EE_TAG'):
+        if lay not in doc.layers:
+            doc.layers.add(lay)
+    n = {'door': 0, 'window': 0}
+    for o in ops:
+        if o['kind'] not in ('door', 'window') or o['sill'] is None or o['head'] is None:
+            continue
+        rect = Polygon(o['outline']).minimum_rotated_rectangle
+        c = list(rect.exterior.coords)[:4]
+        e1 = (c[1][0] - c[0][0], c[1][1] - c[0][1]); e2 = (c[2][0] - c[1][0], c[2][1] - c[1][1])
+        L1, L2 = math.hypot(*e1), math.hypot(*e2)
+        (ax, L), (bx, T) = ((e1, L1), (e2, L2)) if abs(L1 - o['length_m']) <= abs(L2 - o['length_m']) else ((e2, L2), (e1, L1))
+        if L < 0.3 or T <= 0:
+            continue
+        u = (ax[0] / L, ax[1] / L)
+        cx, cy = rect.centroid.x, rect.centroid.y
+        start = ((cx - u[0] * L / 2) * 1000, (cy - u[1] * L / 2) * 1000)
+        rot = math.degrees(math.atan2(u[1], u[0]))
+        if o['kind'] == 'door':
+            sc = L                                         # uniform: the swing arc stays an arc (radius = width)
+            msp.add_blockref('EE_DOOR', start, dxfattribs={'layer': 'EE_OPENING', 'rotation': rot, 'xscale': sc, 'yscale': sc})
+        else:
+            msp.add_blockref('EE_WINDOW', start, dxfattribs={'layer': 'EE_OPENING', 'rotation': rot, 'xscale': L, 'yscale': T})
+        # the engine pairs a tag with the opening whose insert point is nearest (within 1.5 m): put it right there
+        tag = msp.add_blockref('D EE_TAG' if o['kind'] == 'door' else 'W EE_TAG', start, dxfattribs={'layer': 'EE_TAG'})
+        tag.add_auto_attribs({'AC_MarkerText1': f"{L * 100:.0f}", 'AC_MarkerText2': f"{(o['head'] - o['sill']) * 100:.0f}",
+                              'AC_MarkerText3': f"{o['sill'] * 100:.0f}"})
+        n[o['kind']] += 1
+    return n
 
 
 def write_layermap(project, outdir):
@@ -156,6 +215,10 @@ def write_layermap(project, outdir):
             role, std = 'ignore', ''
         rows.append({'source_layer': name, 'standard_layer': std, 'role': role,
                      'evidence': f"Drawing assistant: role '{r}' confirmed by the user", 'confidence': 'user'})
+    rows.append({'source_layer': 'EE_OPENING', 'standard_layer': 'EX-DOOR', 'role': 'opening',
+                 'evidence': 'doors / windows handed over from the Drawing assistant', 'confidence': 'user'})
+    rows.append({'source_layer': 'EE_TAG', 'standard_layer': 'EX-DOOR-TAG', 'role': 'marker',
+                 'evidence': 'W / H / sill tags handed over from the Drawing assistant', 'confidence': 'user'})
     rows.append({'source_layer': 'EE_TITLE', 'standard_layer': '', 'role': 'ignore',
                  'evidence': 'title added by the Drawing assistant for the engine', 'confidence': 'user'})
     with open(os.path.join(outdir, 'layermap.csv'), 'w', encoding='utf-8', newline='') as fh:
@@ -181,7 +244,10 @@ def main():
     write_layermap(a.project, outdir)
     ps = os.path.join(ROOT, 'tools', 'acad', 'acad_export_region.ps1')
     print(f"{len(views)} views -> {outdir}")
-    for name, kind, (x0, y0, x1, y1), title, label, shift in views:
+    ops_all = json.load(open(os.path.join(pdir, 'openings.json'), encoding='utf-8'))['openings']         if os.path.exists(os.path.join(pdir, 'openings.json')) else []
+    lmj = json.load(open(os.path.join(pdir, 'layermap.json'), encoding='utf-8'))['layers']
+    opening_layers = [n for n, v in lmj.items() if v['role'] == 'opening']
+    for name, kind, (x0, y0, x1, y1), title, label, shift, vid in views:
         path = os.path.join(outdir, name + '.dxf')
         r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps,
                             '-X0', str(x0 / k), '-X1', str(x1 / k), '-Y0', str(y0 / k), '-Y1', str(y1 / k), '-Out', path],
@@ -189,7 +255,8 @@ def main():
         if r.returncode != 0 or not os.path.exists(path):
             print(f"  {name}: export failed: {(r.stdout + r.stderr).strip()[:300]}")
             continue
-        fix_copy(path, kind, title, scale_to_mm, label, shift)
+        fix_copy(path, kind, title, scale_to_mm, label, shift, k,
+                 [o for o in ops_all if o['view'] == vid] if vid else None, opening_layers)
     if a.run:
         out = os.path.join(pdir, 'EE_output')
         env = dict(os.environ, PYTHONIOENCODING='utf-8')
