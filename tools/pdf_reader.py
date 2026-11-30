@@ -9,7 +9,7 @@ A page with no text and an image on it is a scan: routed to the AI reader (NIN-2
 Scale (D8): read from the sheet ("М 1:100"); when the sheet does not say, it is asked (--scale N records the answer),
 never guessed. Every fact keeps its source: file, page, and what it was read from.
 
-Usage: python tools/pdf_reader.py <project> <folder with PDFs> [--scale 100]
+Usage: python tools/pdf_reader.py <project> <folder with PDFs | one bundled PDF> [--scale 100]
        -> data/<project>/pdf_facts.json + pdf_facts.md
 """
 import argparse
@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PT = 25.4 / 72                                       # PDF points -> mm on paper
 LEVEL = re.compile(r'(\+-|\+/-|[+\-±]|%%[pP])\s*(\d+[.,]\d{2,3})')
 AREA = re.compile(r'(\d+[.,]\d{1,2})\s*(?:m|м)\s*2')
+TITLE_WORDS = re.compile(r'план|етаж|кота|партер|сутерен|подпокрив|фасада|разрез|plan|floor|level|elevation|facade|section', re.I)
 SCALE = re.compile(r'(?:М|M)\s*1\s*:\s*(\d+)')
 ROOM_WORDS = re.compile(r'кухн|дневн|спалн|баня|тоалет|коридор|предвер|балкон|лоджи|склад|килер|трапез|клетка|'
                         r'дом\.?\s*пом|антре|кабинет|офис|wc|room|kitchen|bath|bed|living|hall|storage', re.I)
@@ -202,15 +203,18 @@ def read_page(path, i, pg, scale_answer):
         return dict(file=os.path.basename(path), page=i + 1, kind='scan', sheet_mm=size_mm,
                     note='no text layer, an image: a scan - to the AI reader (NIN-23), marked "please check"')
     tl = [t for t in texts if t[3] == 'text']
-    title = max(tl, key=lambda t: t[2]) if tl else None
+    # the title: the largest line with a title word (a grid bubble 'A' can be larger), else the largest line of words
+    worded = [t for t in tl if TITLE_WORDS.search(t[0])] or [t for t in tl if sum(c.isalpha() for c in t[0]) >= 4]
+    title = max(worded, key=lambda t: t[2]) if worded else None
     if title:                       # a title can run over several lines: the same size, right under each other
         lines = sorted([t for t in tl if t[2] >= title[2] * 0.9 and abs(center(t[1])[0] - center(title[1])[0]) < 120
+                        and len(t[0].strip()) >= 3
                         and -5 <= t[1][1] - title[1][1] <= 3 * (title[1][3] - title[1][1]) + 5], key=lambda t: t[1][1])
         bb = (min(t[1][0] for t in lines), min(t[1][1] for t in lines), max(t[1][2] for t in lines), max(t[1][3] for t in lines))
         title = (' '.join(t[0] for t in lines), bb, title[2], 'text')
     T = title[0] if title else ''
     kind = 'facade' if re.search(r'фасада|facade|elevation', T, re.I) else \
-        'section' if re.search(r'разрез|section', T, re.I) else 'plan'
+        'section' if re.search(r'разрез|section', T, re.I) else 'plan' if T else 'other'
     src = lambda how: f"{os.path.basename(path)} p.{i + 1}: {how}"
     page = dict(file=os.path.basename(path), page=i + 1, kind=kind, title=T, sheet_mm=size_mm, facts={})
     F = page['facts']
@@ -240,7 +244,7 @@ def read_page(path, i, pg, scale_answer):
                                       source=src(f"title '{T.strip()}' + level text '{t[0]}' next to it (SHX)"),
                                       confidence='high')
     # level marks of facades / sections
-    if kind in ('facade', 'section'):
+    if kind in ('facade', 'section', 'other'):
         lv = sorted({(-1 if m.group(1) == '-' else 1) * num(m.group(2)) for t in texts if t[3] == 'shx'
                      for m in [LEVEL.fullmatch(t[0].strip())] if m})
         F['level_marks'] = dict(value=lv, source=src('level marks (SHX texts)'), confidence='high')
@@ -347,7 +351,7 @@ def write_md(pdir, out, compare=None):
         w = f.get('windows', {})
         wins = w.get('value')
         wtxt = f"{wins} ({w.get('tags')} / {w.get('bodies')})" if w else '-'
-        row = f"| {lv:+.2f} | {p['file']} | {len(rooms)} | {sum(r['area_written_m2'] for r in rooms):.2f} | {doors} | {wtxt} | {gfa} |"
+        row = f"| {lv:+.2f} | {p['file']} p.{p['page']} | {len(rooms)} | {sum(r['area_written_m2'] for r in rooms):.2f} | {doors} | {wtxt} | {gfa} |"
         if known:
             m = known.get(round(lv, 2))
             if m:
@@ -366,7 +370,7 @@ def write_md(pdir, out, compare=None):
         rooms = p['facts'].get('rooms', {}).get('value', [])
         if not rooms:
             continue
-        L += ['', f"### Rooms {p['facts']['level']['value']:+.2f} ({p['file']})", '', '| Room | Written m2 |', '|---|---|']
+        L += ['', f"### Rooms {p['facts']['level']['value']:+.2f} ({p['file']} p.{p['page']})", '', '| Room | Written m2 |', '|---|---|']
         L += [f"| {r['name']} | {r['area_written_m2']} |" for r in rooms]
     if out['questions']:
         L += ['', '## Questions', ''] + [f'- {q}' for q in out['questions']]
@@ -377,18 +381,19 @@ def write_md(pdir, out, compare=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('project')
-    ap.add_argument('folder')
+    ap.add_argument('folder', help='a folder of PDFs, or one PDF (a bundle: every page is read)')
     ap.add_argument('--scale', type=int, help='the scale the user gave for sheets that do not say it (1:N)')
     ap.add_argument('--compare-ee', help='EE engine output of the same building (from its DXFs): check every value')
     a = ap.parse_args()
     pdir = os.path.join(ROOT, 'data', a.project)
     os.makedirs(pdir, exist_ok=True)
     pages = []
-    for path in sorted(glob.glob(os.path.join(a.folder, '*.pdf'))):
+    files = [a.folder] if os.path.isfile(a.folder) else sorted(glob.glob(os.path.join(a.folder, '*.pdf')))
+    for path in files:
         d = pymupdf.open(path)
         for i, pg in enumerate(d):
             pages.append(read_page(path, i, pg, a.scale))
-    ask = sorted({p['file'] for p in pages if p.get('facts', {}).get('scale', {}).get('confidence') == 'ask'})
+    ask = sorted({f"{p['file']} p.{p['page']}" for p in pages if p.get('facts', {}).get('scale', {}).get('confidence') == 'ask'})
     out = dict(project=a.project, folder=a.folder, pages=pages,
                questions=([f"scale of {', '.join(ask)}: the sheets do not say it - answer with --scale N (1:N)"] if ask else []))
     json.dump(out, open(os.path.join(pdir, 'pdf_facts.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)

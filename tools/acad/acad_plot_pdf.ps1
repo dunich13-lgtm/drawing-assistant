@@ -2,7 +2,8 @@
 # (pass a copy - it is closed WITHOUT saving), sets its model layout to "DWG To PDF.pc3", extents, the smallest ISO
 # sheet the drawing fits on at that scale, and plots to -Out. Used to make test PDFs (spec 001, acceptance test).
 # Usage: & tools\acad\acad_plot_pdf.ps1 -Drawing 'C:\tmp\Plan_+0.00.dxf' -Out 'C:\tmp\Plan_+0.00.pdf' [-Scale 100]
-param([Parameter(Mandatory)][string]$Drawing, [Parameter(Mandatory)][string]$Out, [int]$Scale = 100)
+#        [-Window x0,y0,x1,y1]  drawing units; use when the extents are wrong (e.g. a stray point far away)
+param([Parameter(Mandatory)][string]$Drawing, [Parameter(Mandatory)][string]$Out, [int]$Scale = 100, [double[]]$Window)
 $ErrorActionPreference = 'Stop'
 $acad = [Runtime.InteropServices.Marshal]::GetActiveObject('AutoCAD.Application')
 function Wait-Acad([scriptblock]$Call) {
@@ -19,8 +20,12 @@ try {
     if (-not $lay) { throw "the model layout of $Drawing did not answer" }
     Wait-Acad { $lay.ConfigName = 'DWG To PDF.pc3' } | Out-Null
     Wait-Acad { $lay.RefreshPlotDeviceInfo() } | Out-Null
+    # extents stored in a DXF can be stale (copies written by tools): zoom to extents so AutoCAD recomputes them
+    Wait-Acad { $doc.Activate() } | Out-Null
+    Wait-Acad { $acad.ZoomExtents() } | Out-Null
     # drawing extents in mm (units are mm in these test drawings) -> sheet size needed at 1:Scale
-    $mn = $doc.GetVariable('EXTMIN'); $mx = $doc.GetVariable('EXTMAX')
+    if ($Window) { $mn = @($Window[0], $Window[1]); $mx = @($Window[2], $Window[3]) }
+    else { $mn = $doc.GetVariable('EXTMIN'); $mx = $doc.GetVariable('EXTMAX') }
     $w = ($mx[0] - $mn[0]) / $Scale + 40; $h = ($mx[1] - $mn[1]) / $Scale + 40
     $long = [Math]::Max($w, $h); $short = [Math]::Min($w, $h)
     $names = @($lay.GetCanonicalMediaNames())
@@ -35,7 +40,12 @@ try {
     if (-not $pick) { $pick = $names | Where-Object { $_ -match 'ISO_full_bleed_A0_' } | Select-Object -First 1 }
     Wait-Acad { $lay.CanonicalMediaName = $pick } | Out-Null
     Wait-Acad { $lay.PaperUnits = 1 } | Out-Null                       # millimetres
-    Wait-Acad { $lay.PlotType = 1 } | Out-Null                         # extents
+    if ($Window) {
+        $p1 = New-Object 'double[]' 2; $p1[0] = $Window[0]; $p1[1] = $Window[1]
+        $p2 = New-Object 'double[]' 2; $p2[0] = $Window[2]; $p2[1] = $Window[3]
+        Wait-Acad { $lay.SetWindowToPlot($p1, $p2) } | Out-Null
+        Wait-Acad { $lay.PlotType = 4 } | Out-Null                     # window
+    } else { Wait-Acad { $lay.PlotType = 1 } | Out-Null }               # extents
     Wait-Acad { $lay.UseStandardScale = $false } | Out-Null
     Wait-Acad { $lay.SetCustomScale(1.0, [double]$Scale) } | Out-Null  # 1 mm paper = Scale mm model
     Wait-Acad { $lay.CenterPlot = $true } | Out-Null
