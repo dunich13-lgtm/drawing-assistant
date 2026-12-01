@@ -29,10 +29,13 @@ def test_facts_filled_missing_marked_conflict_listed():
         path, found, missing, checks = N.build(project, dict(company='ОФИС', designer='арх. Х'))
         d = docx.Document(path)
         rows = {r.cells[0].text.rstrip(':'): r.cells[1].text for r in d.tables[0].rows}
-        assert rows['Застроена площ'].startswith('555.00 кв. м;[')
+        assert rows['Застроена площ'] == '555.00 кв. м;'                   # no source marks in the note itself
         assert rows['Височина на сградата'] == N.MISSING                  # in conflict: not filled, listed instead
         text = '\n'.join(p.text for p in d.paragraphs)
-        assert 'ВЪЗЛОЖИТЕЛ: ОБЩИНА X' in text and 'height, m: DWG 19.9' in text and 'DWG text; note p.4' in text
+        side = open(os.path.join(pdir, 'documents', f'{project}_записка_източници.md'), encoding='utf-8').read()
+        assert 'ВЪЗЛОЖИТЕЛ: ОБЩИНА X' in text and 'Източници' not in text and 'За проверка' not in text
+        assert 'height, m: DWG 19.9' in side and '| Застроена площ | DWG text; note p.4 |' in side
+        assert [p.text for p in d.sections[0].header.paragraphs] == ['ОФИС', '']      # no object line in the header
         assert 'Височина на сградата' in missing and len(checks) == 1
         assert 'Топлоизолация фасадни стени - EPS d = 15 cm;' in text and 'П1, П2: PVC дограма U=1,20W/m2K;' in text
         assert 'Силиконова мазилка цвят по мостра;' in text

@@ -5,8 +5,8 @@
 
 Structure (from ZAPISKA_Benkovski R5): office header on every page; cover (object, investor, part, phase, consulting
 specialists, place / year, designer); contents; the note: source documents, purpose, technical data (facts, each with
-a numbered source), description, condition, design solution, materials and colours, prepared by; then "За проверка"
-(conflicts, values only one source gave, values not found) and "Източници" (the numbered sources).
+its source recorded), description, condition, design solution, materials and colours, prepared by. "За проверка"
+(conflicts, values not found) and "Източници" (each value -> its source) go to a side file <project>_записка_източници.md.
 Facts come only from data/<project>/merged_facts.json. Prose sections are yellow placeholders until NIN-26 drafts
 them; a missing value is a yellow "[няма в чертежите]". Output: data/<project>/documents/<project>_записка.docx.
 """
@@ -76,17 +76,19 @@ def office_from(pdf):
 
 
 class Sources:
-    """Numbered sources: [n] after a value, listed at the end."""
+    """Where each value of the note came from: kept in a side file next to the note (not printed in the note)."""
     def __init__(self):
         self.items = []
 
-    def ref(self, src):
-        if src not in self.items:
-            self.items.append(src)
-        return f'[{self.items.index(src) + 1}]'
+    def ref(self, src, what=''):
+        if (what, src) not in self.items:
+            self.items.append((what, src))
+        return ''
 
 
 def run(par, text, bold=False, size=12, mark=False, sup=False):
+    if text == '':
+        return None
     r = par.add_run(text)
     r.bold, r.font.size, r.font.name = bold, Pt(size), FONT
     if mark:
@@ -131,14 +133,14 @@ def draft_paragraph(doc, text, sources, S):
     run(p, DRAFT + ' ', mark=True, size=10)
     run(p, text)
     for s in dict.fromkeys(sources):
-        run(p, S.ref(s), size=9, sup=True)
+        S.ref(s, text[:70])
     return p
 
 
 def bullet(doc, text, source, S):
     p = doc.add_paragraph(style='List Bullet')
     run(p, text)
-    run(p, S.ref(source), size=9, sup=True)
+    S.ref(source, text[:70])
 
 
 def draft_prose(doc, M, fact, S, P):
@@ -232,14 +234,13 @@ def build(project, office):
     hp = doc.sections[0].header.paragraphs[0]
     run(hp, office.get('company', ''), bold=True, size=14)
     run(doc.sections[0].header.add_paragraph(), office.get('address', ''), size=8)
-    run(doc.sections[0].header.add_paragraph(), title_line, bold=True, size=10)
 
     # cover
     p = doc.add_paragraph()
     run(p, 'ОБЕКТ: ', bold=True, size=14)
     run(p, title_line, bold=True, size=14, mark=not obj)
     if obj:
-        run(p, S.ref(obj[1][0]), size=9, sup=True)
+        S.ref(obj[1][0], 'ОБЕКТ')
     for label, names, default in (('ВЪЗЛОЖИТЕЛ:', ['investor'], None), ('ЧАСТ:', ['part'], 'АРХИТЕКТУРА'),
                                   ('ФАЗА:', ['phase'], None)):
         p = doc.add_paragraph()
@@ -247,7 +248,7 @@ def build(project, office):
         v = fact(names)
         if v:
             run(p, v[0], bold=True)
-            run(p, S.ref(v[1][0]), size=9, sup=True)
+            S.ref(v[1][0], label.rstrip(':'))
         else:
             run(p, default or MISSING, bold=True, mark=not default)
     if office.get('specialists'):
@@ -293,7 +294,7 @@ def build(project, office):
         v = fact(names)
         if v:
             run(c[1].paragraphs[0], f'{v[0]} {unit}'.strip() + ';')
-            run(c[1].paragraphs[0], S.ref('; '.join(v[1])), size=9, sup=True)
+            S.ref('; '.join(v[1]), label)
             found[label] = v[0]
         else:
             run(c[1].paragraphs[0], MISSING, mark=True)
@@ -302,29 +303,32 @@ def build(project, office):
     p = doc.add_paragraph()
     run(p, f"Изготвил: …………………………………………….   {office.get('designer', '')}", size=11)
 
-    # appendix: what needs checking, and the sources
-    doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
-    run(doc.add_paragraph(), 'За проверка', bold=True, size=14)
-    checks = [r for r in M['building'] if r['status'] == 'conflict' or r.get('confidence') == 'please check']
-    for r in checks:
-        if r['status'] == 'conflict':
-            t = f"{r['fact']}: DWG {r['dwg']['value']} ({r['dwg']['source']}) / PDF {r['pdf']['value']} ({r['pdf']['source']})"
-        else:
-            t = f"{r['fact']}: {r.get('value')} - само от сканиране, моля проверете"
-        run(doc.add_paragraph(style='List Bullet'), t, size=10)
-    missing = [label for label, _, _ in TECH if label not in found]
-    if missing:
-        run(doc.add_paragraph(style='List Bullet'), 'Липсват в чертежите: ' + ', '.join(missing), size=10)
-    if not checks and not missing:
-        run(doc.add_paragraph(), 'Няма разминавания между източниците.', size=10)
-    run(doc.add_paragraph(), 'Източници', bold=True, size=14)
-    for n, s in enumerate(S.items, 1):
-        run(doc.add_paragraph(), f'[{n}] {s}', size=9)
-
     out = os.path.join(pdir, 'documents')
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, f'{project}_записка.docx')
-    doc.save(path)
+    try:
+        doc.save(path)
+    except PermissionError:                              # the note is open in Word: never lost, saved beside it
+        n = 2
+        while os.path.exists(path[:-5] + f'_v{n}.docx'):
+            n += 1
+        path = path[:-5] + f'_v{n}.docx'
+        doc.save(path)
+        print('NOTE the note is open in Word - saved as', os.path.basename(path))
+    # side file: what needs checking and where each value came from (kept out of the note itself)
+    checks = [r for r in M['building'] if r['status'] == 'conflict' or r.get('confidence') == 'please check']
+    missing = [label for label, _, _ in TECH if label not in found]
+    L = [f'# Записка {project}: за проверка и източници', '', f'Към `{os.path.basename(path)}`.', '', '## За проверка', '']
+    for r in checks:
+        L.append(f"- {r['fact']}: DWG {r['dwg']['value']} ({r['dwg']['source']}) / PDF {r['pdf']['value']} ({r['pdf']['source']})"
+                 if r['status'] == 'conflict' else f"- {r['fact']}: {r.get('value')} - само от сканиране, моля проверете")
+    if missing:
+        L.append('- Липсват в чертежите: ' + ', '.join(missing))
+    if not checks and not missing:
+        L.append('- Няма разминавания между източниците.')
+    L += ['', '## Източници', '', '| Стойност | Източник |', '|---|---|']
+    L += [f'| {w} | {src} |' for w, src in S.items]
+    open(os.path.join(out, f'{project}_записка_източници.md'), 'w', encoding='utf-8').write(chr(10).join(L) + chr(10))
     return path, found, missing, checks
 
 
