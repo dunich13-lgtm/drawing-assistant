@@ -69,6 +69,13 @@ def pdf_index(pf):
                 data[k] |= {tuple(x) if isinstance(x, list) else x for x in v}
                 dsrc[k] = dt['source']
     marks = sorted({m for p in pages for m in p.get('facts', {}).get('level_marks', {}).get('value', [])})
+    for p in pages:                     # text documents (explanatory note ...): first value of each label wins
+        df = p.get('facts', {}).get('document_facts')
+        if df:
+            for k, v in df['value'].items():
+                if 'doc:' + k not in dsrc:
+                    data['doc:' + k] = v
+                    dsrc['doc:' + k] = df['source']
     return plans, data, dsrc, marks, scans
 
 
@@ -82,10 +89,14 @@ def merge(dwg_project, pdf_project, out_project=None):
     rows = []
 
     # ---- building
+    doc = lambda k: (data['doc:' + k], dsrc['doc:' + k], 'high') if 'doc:' + k in data else None
     built_pdf = sorted(data.get('building', []))
     rows.append(row('built-up area, m2', get('built_up_m2'),
                     (sum(float(a.replace(',', '.')) for _, a in built_pdf), dsrc['building'] + ' (sum of the buildings)',
-                     'high') if built_pdf else None, 'area'))
+                     'high') if built_pdf else doc('built_up_m2'), 'area'))
+    if doc('gfa_m2'):
+        rows.append(row('GFA (РЗП) in the documents, m2', get('gfa_with_basement_m2') if get('gfa_with_basement_m2') and
+                        get('gfa_with_basement_m2')[2] != 'medium' else None, doc('gfa_m2'), 'area'))
     gfa_pdf = sorted({g['area_m2'] for p in plans.values() for g in p['facts'].get('gfa_written', {}).get('value', [])})
     if gfa_pdf:
         rows.append(row('GFA (РЗП) written on the plans, m2', None, (gfa_pdf, 'РЗП texts on the plans', 'high')))
@@ -93,9 +104,18 @@ def merge(dwg_project, pdf_project, out_project=None):
         rows.append(row(label, get(k), None))
     fl = data.get('floors')
     rows.append(row('floors', get('residential_floors'),
-                    (int(sorted(fl)[0]), dsrc['floors'], 'high') if fl and len(fl) == 1 else None))
-    if data.get('apartments'):
-        rows.append(row('apartments', None, (sorted(data['apartments']), dsrc['apartments'], 'high')))
+                    (int(sorted(fl)[0]), dsrc['floors'], 'high') if fl and len(fl) == 1 else doc('floors')))
+    if data.get('apartments') or doc('apartments'):
+        ap_t = (int(sorted(data['apartments'])[0]), dsrc['apartments'], 'high') if data.get('apartments') else None
+        rows.append(row('apartments', ap_t, doc('apartments')) if ap_t and doc('apartments') else
+                    row('apartments', None, ap_t or doc('apartments')))
+    for k, label in (('address', 'address (documents)'), ('building_ids', 'building / plot identifiers'),
+                     ('year_built', 'year built'), ('ownership', 'ownership'), ('sections', 'sections / entrances'),
+                     ('floors_text', 'floors (as written)'), ('volume_m3', 'built volume, m3'), ('height_m', 'height, m'),
+                     ('category', 'construction category'), ('object_name', 'project (object)'), ('investor', 'investor'),
+                     ('discipline', 'part'), ('phase', 'phase')):
+        if doc(k):
+            rows.append(row(label, None, doc(k)))
     plot_pdf = sorted({pid for pid, _ in data.get('plot', [])})
     rows.append(row('plot (ПИ)', get('plot_id'), (plot_pdf, dsrc['plot'], 'high') if plot_pdf else None, 'set'))
     if data.get('plot'):
@@ -262,12 +282,15 @@ def vault_note(project, vault, name, overwrite=False):
     gfa = val('GFA without basement, m2')
     if gfa is None and val('GFA (РЗП) written on the plans, m2'):
         gfa = None                                   # РЗП per section and floor on the plans: not one building total
+    ids = val('building / plot identifiers')
     fm = {
-        'project_name': None, 'address': '; '.join(addr) if addr else None, 'investor': None, 'discipline': None,
-        'permit_ref': ', '.join(val('plot (ПИ)') or []) or None,
+        'project_name': val('project (object)'), 'address': val('address (documents)') or ('; '.join(addr) if addr else None),
+        'investor': val('investor'), 'discipline': val('part'),
+        'permit_ref': ', '.join(val('plot (ПИ)') or []) or ids or None,
         'building_type': 'многофамилна жилищна сграда' if val('apartments') or val('floors') else None,
-        'year_built': None, 'construction_category': None, 'ownership_type': None,
-        'footprint_area_m2': val('built-up area, m2'), 'gfa_m2': gfa,
+        'year_built': val('year built'), 'construction_category': val('construction category'),
+        'ownership_type': val('ownership'),
+        'footprint_area_m2': val('built-up area, m2'), 'gfa_m2': gfa or val('GFA (РЗП) in the documents, m2'),
         'architect_name': aname or None, 'architect_title': title or None, 'date_year': val('year'),
     }
     L = ['---'] + [f'{k}: {v if isinstance(v, (int, float)) else q(v)}' for k, v in fm.items()] + ['---', '']

@@ -265,6 +265,52 @@ def dimensions(pg, texts, scale):
     return out
 
 
+# building data in text documents (explanatory note, specification): "label" then its value, as a table or "LABEL: value"
+DOC_LABELS = [
+    ('address', r'Административен адрес'), ('building_ids', r'Идентификатори на\s+сградите'),
+    ('year_built', r'Година на построяване'), ('ownership', r'Вид собственост'),
+    ('sections', r'Брой секции\s*/\s*входове'), ('floors_text', r'Брой етажи'), ('apartments', r'Брой апартаменти'),
+    ('gfa_m2', r'Разгъната застроена площ'), ('built_up_m2', r'(?<!Разгъната )Застроена площ'),
+    ('volume_m3', r'Застроен обем'), ('height_m', r'Височина'), ('category', r'Категория на строежа'),
+    ('object_name', r'ОБЕКТ\s*:'), ('investor', r'ВЪЗЛОЖИТЕЛ\s*:'), ('discipline', r'ЧАСТ\s*:'), ('phase', r'ФАЗА\s*:'),
+]
+DOC_NUMBER = {'gfa_m2': r'м²|м2|m2', 'built_up_m2': r'м²|м2|m2', 'volume_m3': r'м³|м3|m3', 'height_m': r'\bм\b|\bm\b'}
+
+
+def document_facts(text):
+    """{key: value} from a text page: each label's value is the text up to the next label (empty values dropped)."""
+    hits = sorted((m.start(), m.end(), k) for k, rx in DOC_LABELS for m in re.finditer(rx, text))
+    out = {}
+    for n, (a, b, k) in enumerate(hits):
+        if k in out:
+            continue
+        end = hits[n + 1][0] if n + 1 < len(hits) else len(text)
+        v = re.split(r'\n\s*\n\s*\n|Описание|Съгласували', text[b:end])[0]
+        if k in ('investor', 'discipline', 'phase'):        # 'LABEL: value' on one line
+            v = v.strip(' :').split('\n')[0]
+        v = re.sub(r'\s+', ' ', v).strip(' :;-–')
+        if not v or len(v) > 200:
+            continue
+        if k in DOC_NUMBER:
+            m = re.search(r'(\d[\d\s]*(?:[.,]\d+)?)\s*(?:' + DOC_NUMBER[k] + ')', v)
+            if not m:
+                continue
+            v = num(re.sub(r'\s', '', m.group(1)))
+        elif k == 'apartments':
+            m = re.match(r'(\d+)', v)
+            v = int(m.group(1)) if m else None
+        elif k == 'year_built':
+            m = re.search(r'(1[89]\d\d|20\d\d)', v)
+            v = int(m.group(1)) if m else None
+        if v not in (None, ''):
+            out[k] = v
+    if 'floors_text' in out:
+        m = re.search(r'(\d+)\s+(?:жилищни\s+)?етаж', out['floors_text'])
+        if m:
+            out['floors'] = int(m.group(1))
+    return out
+
+
 def scan_page(path, i, size_mm, reading):
     """A scanned page: its facts are what the AI reader saw (tools/scan_reader.py -> scan_readings.json), every
     value marked "please check". Without a reading the page is only listed (nothing is guessed)."""
@@ -316,11 +362,16 @@ def read_page(path, i, pg, scale_answer, readings=None):
     T = title[0] if title else ''
     kind = 'facade' if re.search(r'фасада|facade|elevation', T, re.I) else \
         'section' if re.search(r'разрез|section', T, re.I) else 'plan' if T else 'other'
+    n_draw = len(pg.get_drawings())                 # a text document (note, specification, bill): text, few lines
+    if max(size_mm) <= 430 and (n_draw < 400 and sum(len(t[0]) for t in tl) > 400 or n_draw < 50 and tl):
+        kind = 'document'
     src = lambda how: f"{os.path.basename(path)} p.{i + 1}: {how}"
     page = dict(file=os.path.basename(path), page=i + 1, kind=kind, title=T, sheet_mm=size_mm, facts={})
     F = page['facts']
     # scale
     sc = next((int(m.group(1)) for t in texts for m in [SCALE.search(t[0])] if m), None)
+    if not sc and any(re.search(r'мащаб|scale', t[0], re.I) for t in texts):    # title block: 'МАЩАБ:' + '1:75'
+        sc = next((int(m.group(1)) for t in texts for m in [re.fullmatch(r'\s*1\s*:\s*(\d+)\s*', t[0])] if m), None)
     if sc:
         F['scale'] = dict(value=sc, source=src('scale text on the sheet'), confidence='high')
     elif scale_answer:
@@ -407,6 +458,10 @@ def read_page(path, i, pg, scale_answer, readings=None):
                                            'window-layer drawings grouped into windows'),
                                 confidence='high' if agree else 'medium',
                                 note=None if agree else f'tags {tags}, drawn windows {bodies}: please check')
+    if kind == 'document':
+        dfacts = document_facts(pg.get_text())
+        if dfacts:
+            F['document_facts'] = dict(value=dfacts, source=src('the text of the document (label + value)'), confidence='high')
     # building data table (any sheet)
     blob = ' '.join(t[0] for t in texts)
     data = {}

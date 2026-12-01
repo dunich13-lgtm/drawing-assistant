@@ -94,6 +94,35 @@ def test_scan_without_reading_is_only_listed():
     assert out['kind'] == 'scan' and out['facts'] == {} and 'scan_reader' in out['note']
 
 
+def test_document_facts_label_then_value():
+    text = chr(10).join([
+        'ОБЕКТ: Ремонт на сграда',
+        'ВЪЗЛОЖИТЕЛ: ОБЩИНА X',
+        'ФАЗА: ТЕХНИЧЕСКИ ПРОЕКТ',
+        'Данни за сградата:',
+        'Административен адрес',
+        'гр. X, ул. Y № 5',
+        'Година на построяване',
+        '1974 г.',
+        'Брой етажи',
+        'полуподземен етаж, 4 жилищни етажа',
+        'Брой апартаменти',
+        '16 (тристайни)',
+        'Застроена площ',
+        'Разгъната застроена площ',
+        '2 138 м²',
+        'Височина',
+        '14,47 м',
+        'Категория на строежа',
+        'IV (четвърта)',
+    ])
+    f = R.document_facts(text)
+    assert f['investor'] == 'ОБЩИНА X' and f['phase'] == 'ТЕХНИЧЕСКИ ПРОЕКТ'
+    assert f['address'] == 'гр. X, ул. Y № 5' and f['year_built'] == 1974 and f['floors'] == 4
+    assert f['apartments'] == 16 and f['gfa_m2'] == 2138.0 and f['height_m'] == 14.47
+    assert 'built_up_m2' not in f                      # its cell is empty: nothing is taken from the next label
+
+
 if __name__ == '__main__':
     for n, f in list(globals().items()):
         if n.startswith('test_'):

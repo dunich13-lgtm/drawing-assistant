@@ -20,6 +20,8 @@ def make_folder():
     doc = pymupdf.open()
     pg = doc.new_page(width=842, height=595)
     pg.insert_text((100, 100), 'FLOOR PLAN LEVEL +2,78', fontsize=14)
+    for i in range(60):                                  # a drawing: lines, not a text document
+        pg.draw_line((100 + i * 5, 200), (100 + i * 5, 400))
     doc.save(os.path.join(d, 'plan.pdf'))
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
     pix.clear_with(220)
