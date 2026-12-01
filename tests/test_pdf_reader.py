@@ -123,6 +123,33 @@ def test_document_facts_label_then_value():
     assert 'built_up_m2' not in f                      # its cell is empty: nothing is taken from the next label
 
 
+def test_document_facts_tab_aligned_note():
+    text = chr(10).join([
+        'Технически показатели на сградата:',
+        'Застроена площ:  ',
+        ' ',
+        ' ',
+        '   ',
+        '555.00 кв. м; ',
+        ' ',
+        'Разгъната застоена площ по ЗУТ: ',
+        ' ',
+        '3424.50 кв. м; ',
+        'Разгъната застроена площ със сутерен:             3979.50 кв. м; ',
+        'Застроен обем: ',
+        ' ',
+        '           11229.54 куб .м ',
+        'Брой етажи:  ',
+        'седем, от които 6 надземни и 1 полуподземен ',
+        ' ',
+        'Oписание на сградата: ',
+        'В сградата има общо 22 отделни обекта.',
+    ])
+    f = R.document_facts(text)
+    assert f['built_up_m2'] == 555.0 and f['gfa_m2'] == 3424.5 and f['gfa_with_basement_m2'] == 3979.5
+    assert f['volume_m3'] == 11229.54 and f['floors_above_ground'] == 6 and f['units'] == 22
+
+
 if __name__ == '__main__':
     for n, f in list(globals().items()):
         if n.startswith('test_'):

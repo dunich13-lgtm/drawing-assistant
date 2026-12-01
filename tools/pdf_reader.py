@@ -270,11 +270,14 @@ DOC_LABELS = [
     ('address', r'Административен адрес'), ('building_ids', r'Идентификатори на\s+сградите'),
     ('year_built', r'Година на построяване'), ('ownership', r'Вид собственост'),
     ('sections', r'Брой секции\s*/\s*входове'), ('floors_text', r'Брой етажи'), ('apartments', r'Брой апартаменти'),
-    ('gfa_m2', r'Разгъната застроена площ'), ('built_up_m2', r'(?<!Разгъната )Застроена площ'),
-    ('volume_m3', r'Застроен обем'), ('height_m', r'Височина'), ('category', r'Категория на строежа'),
+    ('gfa_with_basement_m2', r'Разгъната застр?оена площ със сутерен'),
+    ('gfa_m2', r'Разгъната застр?оена площ(?! със)(?: по ЗУТ)?'), ('built_up_m2', r'(?<!Разгъната )Застроена площ'),
+    ('volume_m3', r'Застроен обем'), ('height_m', r'Височина(?: на сградата)?'), ('category', r'Категория на строежа'),
     ('object_name', r'ОБЕКТ\s*:'), ('investor', r'ВЪЗЛОЖИТЕЛ\s*:'), ('discipline', r'ЧАСТ\s*:'), ('phase', r'ФАЗА\s*:'),
 ]
-DOC_NUMBER = {'gfa_m2': r'м²|м2|m2', 'built_up_m2': r'м²|м2|m2', 'volume_m3': r'м³|м3|m3', 'height_m': r'\bм\b|\bm\b'}
+AREA_UNIT = r'м²|м2|m2|кв\.?\s*м'
+DOC_NUMBER = {'gfa_m2': AREA_UNIT, 'gfa_with_basement_m2': AREA_UNIT, 'built_up_m2': AREA_UNIT,
+              'volume_m3': r'м³|м3|m3|куб\s*\.?\s*м', 'height_m': r'\bм\b|\bm\b'}
 
 
 def document_facts(text):
@@ -285,9 +288,14 @@ def document_facts(text):
         if k in out:
             continue
         end = hits[n + 1][0] if n + 1 < len(hits) else len(text)
-        v = re.split(r'\n\s*\n\s*\n|Описание|Съгласували', text[b:end])[0]
-        if k in ('investor', 'discipline', 'phase'):        # 'LABEL: value' on one line
-            v = v.strip(' :').split('\n')[0]
+        raw = text[b:end]
+        if k in DOC_NUMBER:            # numbers: blank lines between label and value are common (tab-aligned notes)
+            v = re.sub(r'\s+', ' ', raw)[:120]
+        else:
+            body = raw.lstrip(' :\t\r\n')
+            v = re.split(r'\n\s*\n|[ОO]писание|Съгласували', body)[0]
+            if k in ('investor', 'discipline', 'phase'):    # 'LABEL: value' on one line
+                v = v.split('\n')[0]
         v = re.sub(r'\s+', ' ', v).strip(' :;-–')
         if not v or len(v) > 200:
             continue
@@ -305,10 +313,75 @@ def document_facts(text):
         if v not in (None, ''):
             out[k] = v
     if 'floors_text' in out:
-        m = re.search(r'(\d+)\s+(?:жилищни\s+)?етаж', out['floors_text'])
+        m = re.search(r'(\d+)\s+жилищни\s+етаж', out['floors_text'])
         if m:
-            out['floors'] = int(m.group(1))
+            out['floors'] = int(m.group(1))                  # residential floors
+        m = re.search(r'(\d+)\s+надземни', out['floors_text'])
+        if m:
+            out['floors_above_ground'] = int(m.group(1))
+    m = re.search(r'общо\s+(\d+)\s+(?:отделни|самостоятелни)\s+обекта', text)
+    if m:
+        out['units'] = int(m.group(1))
+    if 'address' not in out:
+        m = re.search(r'с адрес\s+(.{8,160}?)(?:,?\s*ID\s*№|,?\s*сграда с идентификатор|\s+за достигане|\n\s*\n)', text, re.S)
+        if m:
+            out['address'] = re.sub(r'\s+', ' ', m.group(1)).strip(' ,')
+    m = re.search(r'ID\s*№\s*:?\s*(\d{5}\.\d+\.\d+(?:\.\d+)?)', text)
+    if m and 'building_ids' not in out:
+        out['building_ids'] = m.group(1)
     return out
+
+
+SCHEDULE_TITLE = re.compile(r'СПЕЦИФИКАЦИЯ НА (ДОГРАМА|ПРОЗОРЦИ|ВРАТИ)|(WINDOW|DOOR) SCHEDULE', re.I)
+TYPE_MARK = re.compile(r'[ПВWDBP]\d+[а-яa-z]?')      # Latin B / P typed for В / П happen
+COUNT = re.compile(r'\d+|---|-')
+
+
+def schedule(pg):
+    """A door / window schedule ('СПЕЦИФИКАЦИЯ НА ДОГРАМА / ВРАТИ'): one row per type (П1, В2 ...) with the count per
+    column (facades, floors ...), the total ('общо'), unit and total area, and the size (two numbers in the drawing of the
+    type whose product is the unit area). Read by position: the table's text order is scrambled in the PDF."""
+    text = pg.get_text()
+    m = SCHEDULE_TITLE.search(text)
+    if not m:
+        return None
+    kind = 'doors' if re.search(r'ВРАТИ|DOOR', m.group(0), re.I) else 'windows'
+    W = [(w[0], w[1], w[2], w[3], w[4]) for w in pg.get_text('words')]
+    total_h = next((w for w in W if w[4].lower() in ('общо', 'total')), None)
+    if not total_h:
+        return None
+    unit_h = next((w for w in W if w[4] == 'ед.'), None)
+    all_h = next((w for w in W if w[4] in ('обща',)), None)
+    cols = [w for w in W if total_h[1] - 25 < w[1] < total_h[3] + 15 and w[0] < total_h[0] - 20     # the header row
+            and re.fullmatch(r'[А-Яа-я]{4,}', w[4])
+            and w[4].lower() not in ('фасада', 'графично', 'изображение', 'описание', 'площ')]
+    cx = lambda w: (w[0] + w[2]) / 2
+    marks = sorted([w for w in W if TYPE_MARK.fullmatch(w[4]) and w[0] < 120], key=lambda w: w[1])
+    rows, flags = [], []
+    for i, mk in enumerate(marks):
+        y0, y1 = mk[1] - 15, (marks[i + 1][1] - 15 if i + 1 < len(marks) else pg.rect.height)
+        band = [w for w in W if y0 <= w[1] < y1 and w[1] > total_h[3]]
+        tot = [w for w in band if abs(cx(w) - cx(total_h)) < 25 and COUNT.fullmatch(w[4])]
+        if not tot:
+            continue
+        y = tot[0][1]
+        cell = lambda h: next((w[4] for w in band if abs(cx(w) - cx(h)) < 30 and abs(w[1] - y) < 8 and w[4] != 'бр.'), None)
+        cnt = lambda t: int(t) if t and t.isdigit() else 0
+        per = {c[4]: cnt(cell(c)) for c in cols}
+        ua = cell(unit_h) if unit_h else None
+        ta = cell(all_h) if all_h else None
+        ua = float(ua) if ua and re.fullmatch(r'\d+\.\d+', ua) else None
+        size = None
+        nums = [w for w in band if w[0] < (cols[0][0] if cols else total_h[0]) - 10 and re.fullmatch(r'\d{2,3}', w[4])]
+        for a in nums:
+            for b in nums:
+                if a is not b and ua and abs(int(a[4]) * int(b[4]) / 1e4 - ua) < 0.03 and (a[2] - a[0]) >= (a[3] - a[1]):
+                    size = [int(a[4]), int(b[4])]                  # width (written along) x height
+        if per and sum(per.values()) != cnt(tot[0][4]):
+            flags.append(f"{mk[4]}: columns add up to {sum(per.values())}, total says {cnt(tot[0][4])}")
+        rows.append(dict(type=mk[4], total=cnt(tot[0][4]), per_column=per, unit_area_m2=ua,
+                         total_area_m2=float(ta) if ta and re.fullmatch(r'\d+\.\d+', ta) else None, size_cm=size))
+    return dict(kind=kind, rows=rows, flags=flags) if rows else None
 
 
 def scan_page(path, i, size_mm, reading):
@@ -448,6 +521,11 @@ def read_page(path, i, pg, scale_answer, readings=None):
                                            for d in dims if not d['unit']],
                                    source=src(f'dimension texts on dimension layers, each checked against its drawn line at 1:{sc}'),
                                    confidence='high' if ok else 'please check')
+        marks = collections.Counter(t[0].strip().replace('P', 'П').replace('B', 'В') for t in texts
+                                    if re.fullmatch(r'[ПВPB]\d{1,2}[а-я]?', t[0].strip()))
+        if marks:
+            F['type_marks'] = dict(value=dict(sorted(marks.items())), source=src('door / window type marks (П.., В..)'),
+                                   confidence='high')
         tags = window_tags(pg, texts)
         bodies = window_bodies(pg, sc) if sc else None
         if tags is not None or bodies is not None:
@@ -458,6 +536,11 @@ def read_page(path, i, pg, scale_answer, readings=None):
                                            'window-layer drawings grouped into windows'),
                                 confidence='high' if agree else 'medium',
                                 note=None if agree else f'tags {tags}, drawn windows {bodies}: please check')
+    sch = schedule(pg) if kind == 'document' else None
+    if sch:
+        F['schedule'] = dict(value=sch, source=src(f"{'door' if sch['kind'] == 'doors' else 'window'} schedule table (by position)"),
+                             confidence='high')
+        page['title'] = ('СПЕЦИФИКАЦИЯ НА ВРАТИ' if sch['kind'] == 'doors' else 'СПЕЦИФИКАЦИЯ НА ДОГРАМА')
     if kind == 'document':
         dfacts = document_facts(pg.get_text())
         if dfacts:

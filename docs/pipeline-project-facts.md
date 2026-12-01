@@ -32,6 +32,15 @@ Exit 10 = it needs the user or Claude: scans to read, a plan's scale (asked, nev
   gives the unit (cm / mm) and lists typed-over dimensions (written != drawn).
 - **Overall size:** the longest written dimension chains; the wall-layer extents as the fallback (medium).
 - **Level marks** on facades and sections; the building data table (address, ПИ, ЗП, floors, apartments).
+- **Text documents** (explanatory note, specifications, КС: few lines, much text) are not taken for plans. Their
+  building data is read as label + value (table, 'LABEL: value', or tab-aligned with blank lines): address, IDs,
+  year built, ownership, sections, floors (residential / above ground), apartments / units, ЗП, РЗП with / without
+  basement, volume, height, category, object, investor, part, phase ("застоена" typo and "кв. м" / "куб. м" included).
+- **Schedules** ('СПЕЦИФИКАЦИЯ НА ДОГРАМА / ВРАТИ'): read by position - per type (П1, В2; Latin P/B too) the count per
+  column, total, unit / total area, size. Inner check: columns that do not add up to the total. The type marks on the
+  plans are checked against the schedules (a marked type no schedule lists). A schedule lists the project's joinery,
+  so its total is not compared with all openings in the plans.
+- **Scale** also from the title block ('МАЩАБ:' + '1:75').
 
 ## Scans (spec R4)
 `scan_reader.py tiles` cuts each scan (a PDF page with only an image, or JPG/PNG/TIF) into 1100 px tiles with
@@ -43,8 +52,11 @@ unsure: faint WC areas, one overprinted balcony label).
 ## Checks done (2026-12-01)
 - Venelin127 (10 vector PDFs, one bundle): doors 55/52/52/52/0, windows 33/30/30/28/20 = the DXF via the EE engine.
 - Benkovski (13 sheets plotted from the engine copies): levels 7/7; overall size 29.36 x 30.11 written vs
-  29.45 x 30.2 from the DWG; ~80 % of dimensions agree with their lines. Its door/window counts conflict because those
-  test sheets carry the engine's own blocks - real sheets still to test.
+  29.45 x 30.2 from the DWG; ~80 % of dimensions agree with their lines.
+- Benkovski real set (drawings + note + 2 schedules + КС): levels 8/8 and scales; ЗП 555 / РЗП 3424.5 / 3979.5 agree
+  DWG = note; schedules 123 windows (25 types), 23 doors (12 types), one inner mismatch (П5: 16 vs 17).
+- Venelin R4 real set: levels, 1:75, rooms, windows 2 floors equal / others close, overall size equal, 16 note facts.
+- Door counts from swing arcs run above the DWG on real sheets (other arcs, double counting): both kept, "please check".
 
 ## Test PDFs
 `tools/acad/acad_plot_pdf.ps1 -Drawing <copy> -Out <pdf> [-Scale 100] [-Window x0,y0,x1,y1]` plots a drawing copy (closed

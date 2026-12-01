@@ -94,14 +94,13 @@ def merge(dwg_project, pdf_project, out_project=None):
     rows.append(row('built-up area, m2', get('built_up_m2'),
                     (sum(float(a.replace(',', '.')) for _, a in built_pdf), dsrc['building'] + ' (sum of the buildings)',
                      'high') if built_pdf else doc('built_up_m2'), 'area'))
-    if doc('gfa_m2'):
-        rows.append(row('GFA (РЗП) in the documents, m2', get('gfa_with_basement_m2') if get('gfa_with_basement_m2') and
-                        get('gfa_with_basement_m2')[2] != 'medium' else None, doc('gfa_m2'), 'area'))
     gfa_pdf = sorted({g['area_m2'] for p in plans.values() for g in p['facts'].get('gfa_written', {}).get('value', [])})
     if gfa_pdf:
         rows.append(row('GFA (РЗП) written on the plans, m2', None, (gfa_pdf, 'РЗП texts on the plans', 'high')))
-    for k, label in (('gfa_without_basement_m2', 'GFA without basement, m2'), ('gfa_with_basement_m2', 'GFA with basement, m2')):
-        rows.append(row(label, get(k), None))
+    # РЗП: the DWG's written value (or its geometry, medium) against the documents' value
+    for k, dk, label in (('gfa_without_basement_m2', 'gfa_m2', 'GFA without basement, m2'),
+                         ('gfa_with_basement_m2', 'gfa_with_basement_m2', 'GFA with basement, m2')):
+        rows.append(row(label, get(k), doc(dk), 'area'))
     fl = data.get('floors')
     rows.append(row('floors', get('residential_floors'),
                     (int(sorted(fl)[0]), dsrc['floors'], 'high') if fl and len(fl) == 1 else doc('floors')))
@@ -113,9 +112,50 @@ def merge(dwg_project, pdf_project, out_project=None):
                      ('year_built', 'year built'), ('ownership', 'ownership'), ('sections', 'sections / entrances'),
                      ('floors_text', 'floors (as written)'), ('volume_m3', 'built volume, m3'), ('height_m', 'height, m'),
                      ('category', 'construction category'), ('object_name', 'project (object)'), ('investor', 'investor'),
-                     ('discipline', 'part'), ('phase', 'phase')):
+                     ('discipline', 'part'), ('phase', 'phase'), ('floors_above_ground', 'floors above ground'),
+                     ('units', 'separate units (самостоятелни обекти)')):
         if doc(k):
             rows.append(row(label, None, doc(k)))
+    # door / window schedules: totals per kind, types, per column; their own inner checks
+    sched = collections.defaultdict(list)
+    for p in P['pages']:
+        sc_ = p.get('facts', {}).get('schedule')
+        if sc_:
+            sched[sc_['value']['kind']].append((p, sc_['value']))
+    for kind, parts in sched.items():
+        rows_ = [r for _, v in parts for r in v['rows']]
+        cols = collections.Counter()
+        for r in rows_:
+            cols.update(r['per_column'])
+        files = sorted({f"{p['file']}" for p, _ in parts})
+        area = sum(r['total_area_m2'] or 0 for r in rows_)
+        rows.append(dict(fact=f'{kind} in the schedule', status='PDF only', confidence='high',
+                         value=f"{sum(r['total'] for r in rows_)} in {len(rows_)} types ({rows_[0]['type']}-{rows_[-1]['type']}), "
+                               f"{area:.2f} m2; " + ', '.join(f'{k} {v}' for k, v in cols.items() if v),
+                         sources=[f"{', '.join(files)}: {kind[:-1]} schedule ({len(parts)} pages)"]))
+        flags = [f for _, v in parts for f in v.get('flags', [])]
+        if flags:
+            rows.append(dict(fact=f'{kind} schedule: inner check', status='conflict', confidence='please check',
+                             dwg=dict(value='-', source='-'), pdf=dict(value='; '.join(flags), source=', '.join(files))))
+    # type marks on the plans against the schedules: a type the drawings use that no schedule lists
+    on_plans = collections.Counter()
+    for p in plans.values():
+        on_plans.update(p['facts'].get('type_marks', {}).get('value', {}))
+    listed = {r['type'].replace('P', 'П').replace('B', 'В') for parts in sched.values() for _, v in parts for r in v['rows']}
+    if on_plans and listed:
+        missing = sorted(t for t in on_plans if t not in listed and t[0] in ('П' if 'windows' in sched else '') + ('В' if 'doors' in sched else ''))
+        rows.append(dict(fact='type marks on the plans vs the schedules', status='conflict' if missing else 'agree',
+                         confidence='please check' if missing else 'high',
+                         **(dict(dwg=dict(value='-', source='-'), pdf=dict(value='on the plans but in no schedule: ' + ', '.join(
+                             f'{t} ({on_plans[t]}x)' for t in missing), source='plan sheets + schedules'))
+                            if missing else dict(value=f'all {len(on_plans)} marked types are in the schedules',
+                                                 sources=['plan sheets + schedules']))))
+    for kind, key in (('windows', 'window_count'), ('doors', 'door_count')):
+        if sched.get(kind) and get(key):
+            n = sum(r['total'] for _, v in sched[kind] for r in v['rows'])
+            rows.append(dict(fact=f'{kind}: schedule vs all in the DWG plans', status='PDF only', confidence='high',
+                             value=f"schedule {n}, DWG plans {get(key)[0]} - a schedule lists the joinery of this project "
+                                   f"(e.g. only what is replaced), so the two need not be equal", sources=['schedule + Path 2']))
     plot_pdf = sorted({pid for pid, _ in data.get('plot', [])})
     rows.append(row('plot (ПИ)', get('plot_id'), (plot_pdf, dsrc['plot'], 'high') if plot_pdf else None, 'set'))
     if data.get('plot'):
