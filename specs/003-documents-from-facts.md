@@ -46,7 +46,8 @@ Built: NIN-25 ... NIN-30. Benkovski: note facts 11/11 equal to the real ZAPISKA 
 (condition / structure / other parts marked as gaps); windows 120 in the model vs 123 in the schedule (-2.4 %), design
 types not in the survey model (split approximate); КС 30 of 68 measured, 16 within 5 % (facade from the facade sheets
 1306 vs 1312, scaffold, roof, chimneys, joinery), 38 by hand, 10 positions on hold at the user's request (downpipes,
-gutters, fire strips, basement ceiling, plinth). Acceptance check 3 (all measurable within 5 %) is therefore partial.
+gutters, fire strips, basement ceiling, plinth). Acceptance check 3 (all measurable within 5 %) is therefore partial. The user reviewed the three Benkovski
+documents on 2026-12-01: they pass. Spec 003 is complete; the held КС positions are a later follow-up.
 
 ## Open questions
 - Revit model: the Benkovski model is in memory (unsaved "Project1"); building the documents needs it open or saved.
