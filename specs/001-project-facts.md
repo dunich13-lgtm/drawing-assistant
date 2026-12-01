@@ -84,8 +84,8 @@ Point clouds; writing to any DWG/PDF; paid AI services; imperial units.
 4. Nothing is written to the vault without approval; no client data reaches GitHub or free AI tiers.
 
 ## Status (2026-12-01)
-All of R1-R6 built (NIN-18 ... NIN-23 + the one command). Acceptance check 2 (the user reviews the Venelin127
-sheet) is open. See `docs/pipeline-project-facts.md` for what was checked.
+All of R1-R6 built (NIN-18 ... NIN-24). Acceptance check 2 passed: the user reviewed the Venelin127 sheet
+(10 vector PDFs + 6 scans) on 2026-12-01: "Looks right". Spec 001 v1 is complete. See `docs/pipeline-project-facts.md` for what was checked.
 
 ## Known gaps
 - The EE engine outputs give exact levels, walls and openings for Venelin127, but may not hold the room areas
