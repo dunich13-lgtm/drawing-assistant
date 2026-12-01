@@ -6,7 +6,7 @@ their sources and the row is marked "please check" - nothing is picked silently.
   conflict  both have it, different values                                           -> please check
   one only  only one source has it                                                    -> that source's confidence
 
-Usage: python tools/merge_facts.py <dwg project> <pdf project>
+Usage: python tools/merge_facts.py <dwg project | -> <pdf project>   ('-': PDFs / scans only)
        reads data/<dwg>/fact_sheet.json (tools/fact_sheet.py) + data/<pdf>/pdf_facts.json (tools/pdf_reader.py)
        -> data/<dwg>/merged_facts.json + merged_facts.md
 """
@@ -29,6 +29,8 @@ def same(a, b, kind):
         return abs(a - b) <= 0.01
     if kind == 'set':
         return set(a) == set(b)
+    if kind == 'pair':                     # two sizes in m: each within 2 % (or 0.2 m)
+        return all(abs(x - y) <= max(0.02 * max(x, y), 0.2) for x, y in zip(sorted(a), sorted(b)))
     return a == b
 
 
@@ -49,8 +51,16 @@ def row(label, dwg, pdf, kind='count'):
 def pdf_index(pf):
     """The PDF facts per building fact and per floor."""
     pages = pf['pages']
-    plans = {round(p['facts']['level']['value'], 2): p for p in pages
-             if p['kind'] == 'plan' and 'level' in p.get('facts', {})}
+    plans, scans = {}, {}
+    for p in pages:                     # a vector page is the main source of its floor; a scan of it is a cross-check
+        if p['kind'] == 'plan' and 'level' in p.get('facts', {}):
+            lv = round(p['facts']['level']['value'], 2)
+            if p.get('scan') and lv in plans:
+                scans[lv] = p
+            elif not p.get('scan') and lv in plans and plans[lv].get('scan'):
+                scans[lv], plans[lv] = plans[lv], p
+            else:
+                plans[lv] = p
     data, dsrc = collections.defaultdict(set), {}
     for p in pages:
         dt = p.get('facts', {}).get('data_table')
@@ -59,14 +69,15 @@ def pdf_index(pf):
                 data[k] |= {tuple(x) if isinstance(x, list) else x for x in v}
                 dsrc[k] = dt['source']
     marks = sorted({m for p in pages for m in p.get('facts', {}).get('level_marks', {}).get('value', [])})
-    return plans, data, dsrc, marks
+    return plans, data, dsrc, marks, scans
 
 
-def merge(dwg_project, pdf_project):
-    D = json.load(open(os.path.join(ROOT, 'data', dwg_project, 'fact_sheet.json'), encoding='utf-8'))
+def merge(dwg_project, pdf_project, out_project=None):
+    """dwg_project may be None (PDFs / scans only); the result goes to data/<out_project or dwg or pdf>/."""
+    D = json.load(open(os.path.join(ROOT, 'data', dwg_project, 'fact_sheet.json'), encoding='utf-8')) if dwg_project         else dict(facts={}, missing=[], drawing=None)
     P = json.load(open(os.path.join(ROOT, 'data', pdf_project, 'pdf_facts.json'), encoding='utf-8'))
     F = D['facts']
-    plans, data, dsrc, marks = pdf_index(P)
+    plans, data, dsrc, marks, scans = pdf_index(P)
     get = lambda k: (F[k]['value'], F[k]['source'], F[k]['confidence']) if k in F else None
     rows = []
 
@@ -101,8 +112,25 @@ def merge(dwg_project, pdf_project):
             r['value'] = (a_dwg or a_pdf)[0]
     rows.append(r)
     for k, label in (('architects', 'architects'), ('year', 'year'), ('ridge_level', 'ridge level, m'),
-                     ('slab_thickness', 'slab thickness, m'), ('overall_size', 'overall size, m')):
+                     ('slab_thickness', 'slab thickness, m')):
         rows.append(row(label, get(k), None))
+    # overall size: written dimensions on the PDF plans first, the wall drawings as the fallback
+    # (the plan whose longest written dimensions cover both directions best: overall dimension chains are not drawn
+    # on every floor)
+    psize = None
+    cand = [(min(p['facts']['dimensions']['longest_m']), p) for p in plans.values()
+            if all((p['facts'].get('dimensions') or {}).get('longest_m') or [None])]
+    best = max(cand, key=lambda c: c[0])[1] if cand else None
+    og_p = plans.get(0.0) or (plans[min(plans, key=abs)] if plans else None)
+    og = og_p['facts'].get('overall_size') if og_p else None
+    if best and (not og or min(best['facts']['dimensions']['longest_m']) > 0.8 * min(og['value'])):
+        psize = (sorted(best['facts']['dimensions']['longest_m']),
+                 f"{best['file']} p.{best['page']}: longest written dimensions (overall dimension chains)", 'medium')
+    elif og:
+        psize = (sorted(og['value']), og['source'], og['confidence'])
+    dsize = get('overall_size')
+    r = row('overall size, m', (sorted(dsize[0]), dsize[1], dsize[2]) if dsize else None, psize, 'pair')
+    rows.append(r)
 
     # ---- floors: levels, doors, windows, written room areas
     dl = {round(v['level'], 2): v for v in F.get('levels', {}).get('value', [])}
@@ -131,6 +159,11 @@ def merge(dwg_project, pdf_project):
         fr['rows'].append(row('windows', (dw[wkey], 'DWG openings (Path 2)', 'medium') if wkey is not None else None,
                               (pw['value'], f"{pfx}: {pw['source'].split(': ', 1)[-1]}", pw['confidence'])
                               if pw.get('value') is not None else None))
+        dm = p['facts'].get('dimensions') if p else None
+        if dm:
+            fr['rows'].append(dict(fact='dimensions (written vs drawn)', value=f"{dm['agree']} of {dm['value']} agree "
+                                   f"({dm['unit']}); {len(dm['differ'])} differ: please check", status='PDF only',
+                                   confidence=dm['confidence'], sources=[dm['source']]))
         rp = collections.Counter(r['area_written_m2'] for r in (p['facts'].get('rooms', {}).get('value', []) if p else []))
         rd = rooms_dwg.get(lv, collections.Counter())
         if rp or rd:
@@ -138,8 +171,18 @@ def merge(dwg_project, pdf_project):
             fr['rows'].append(dict(fact='written room areas', status='agree' if rp == rd else
                                    ('DWG only' if not rp else 'PDF only' if not rd else 'conflict'),
                                    confidence='high' if rp == rd else 'please check',
-                                   value=f'{both} equal; DWG {sum(rd.values())}, PDF {sum(rp.values())}',
+                                   value=(f'{both} equal; DWG {sum(rd.values())}, PDF {sum(rp.values())}' if rd and rp
+                                          else f'{sum(rp.values())} written areas (PDF)' if rp else f'{sum(rd.values())} written areas (DWG)'),
                                    only_dwg=sorted((rd - rp).elements()), only_pdf=sorted((rp - rd).elements())))
+        sc = scans.get(lv)
+        if sc and p:
+            rs = collections.Counter(r['area_written_m2'] for r in sc['facts'].get('rooms', {}).get('value', []))
+            both = sum((rs & rp).values())
+            fr['rows'].append(dict(fact='scan of this floor vs the vector PDF', status='agree' if both == sum(rs.values()) else 'conflict',
+                                   confidence='high' if both == sum(rs.values()) else 'please check',
+                                   value=f"{both} of {sum(rs.values())} scan room areas equal to the PDF's {sum(rp.values())}"
+                                         f" ({sc['file']} p.{sc['page']})", only_dwg=sorted((rs - rp).elements()),
+                                   only_pdf=sorted((rp - rs).elements())))
         fr['rows'] = [r for r in fr['rows'] if r]
         floors.append(fr)
     if marks:
@@ -149,9 +192,15 @@ def merge(dwg_project, pdf_project):
                          else ('agree' if not missing else 'conflict'), confidence='high' if not missing else 'please check',
                          sources=['level marks on the PDF facades / sections'],
                          note=f'DWG floor levels missing from the marks: {missing}' if missing else None))
+    # a value only a scan gave (read by AI) stays "please check" until another source or the user confirms it
+    for r in [r for r in rows if r] + [r for f in floors for r in f['rows']]:
+        srcs = ' '.join(r.get('sources', [])) + ' ' + str(r.get('pdf', {}).get('source', ''))
+        if 'scan read by AI' in srcs and r['status'] != 'agree':
+            r['confidence'] = 'please check'
     out = dict(dwg_project=dwg_project, pdf_project=pdf_project, dwg=D.get('drawing'), pdf=P.get('folder'),
                building=[r for r in rows if r], floors=floors, missing_dwg=D.get('missing', []), questions_pdf=P.get('questions', []))
-    pdir = os.path.join(ROOT, 'data', dwg_project)
+    pdir = os.path.join(ROOT, 'data', out_project or dwg_project or pdf_project)
+    os.makedirs(pdir, exist_ok=True)
     json.dump(out, open(os.path.join(pdir, 'merged_facts.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     write_md(pdir, out)
     return out
@@ -184,7 +233,8 @@ def write_md(pdir, out):
             extra = ''
             if r['fact'] == 'written room areas' and r['status'] == 'conflict':
                 extra = f" - only in DWG: {show(r['only_dwg'][:8])}; only in PDF: {show(r['only_pdf'][:8])}"
-            L.append(f"| {f['level']:+.2f} | {r['fact']} | {cell(r) if r['fact'] != 'written room areas' else r['value']}"
+            plain = r['fact'] in ('written room areas', 'scan of this floor vs the vector PDF')
+            L.append(f"| {f['level']:+.2f} | {r['fact']} | {r['value'] if plain else cell(r)}"
                      f"{extra} | {mark[r['status']]} |")
     n = sum(r['status'] == 'conflict' for r in out['building']) + sum(r['status'] == 'conflict' for f in out['floors'] for r in f['rows'])
     L += ['', f'**{n} conflicts to check.**']
@@ -194,8 +244,48 @@ def write_md(pdir, out):
     open(os.path.join(pdir, 'merged_facts.md'), 'w', encoding='utf-8').write('\n'.join(L) + '\n')
 
 
+def vault_note(project, vault, name, overwrite=False):
+    """The merged facts as a note in the explanatory-note vault (spec 001 R6 / D18): the vault's frontmatter fields,
+    filled only with values that are not in conflict (a conflict leaves the field empty and is listed in the body),
+    plus the merged sheet as "Данни и източници". Only after the user's OK; never overwrites unless overwrite=True."""
+    pdir = os.path.join(ROOT, 'data', project)
+    M = json.load(open(os.path.join(pdir, 'merged_facts.json'), encoding='utf-8'))
+    path = os.path.join(vault, 'projects', name + '.md')
+    if os.path.exists(path) and not overwrite:
+        raise SystemExit(f'{path} exists - not overwritten (ask the user first)')
+    by = {r['fact']: r for r in M['building']}
+    val = lambda k: by[k]['value'] if k in by and by[k]['status'] != 'conflict' else None
+    q = lambda x: "''" if x in (None, '', []) else ("'" + str(x).replace("'", "''") + "'")
+    archs = val('architects') or []
+    title, aname = ((archs[0].split(' ', 1) + [''])[:2]) if archs else ('', '')
+    addr = val('address (streets)')
+    gfa = val('GFA without basement, m2')
+    if gfa is None and val('GFA (РЗП) written on the plans, m2'):
+        gfa = None                                   # РЗП per section and floor on the plans: not one building total
+    fm = {
+        'project_name': None, 'address': '; '.join(addr) if addr else None, 'investor': None, 'discipline': None,
+        'permit_ref': ', '.join(val('plot (ПИ)') or []) or None,
+        'building_type': 'многофамилна жилищна сграда' if val('apartments') or val('floors') else None,
+        'year_built': None, 'construction_category': None, 'ownership_type': None,
+        'footprint_area_m2': val('built-up area, m2'), 'gfa_m2': gfa,
+        'architect_name': aname or None, 'architect_title': title or None, 'date_year': val('year'),
+    }
+    L = ['---'] + [f'{k}: {v if isinstance(v, (int, float)) else q(v)}' for k, v in fm.items()] + ['---', '']
+    conflicts = [r['fact'] for r in M['building'] if r['status'] == 'conflict']
+    body = open(os.path.join(pdir, 'merged_facts.md'), encoding='utf-8').read().split(chr(10))[1:]
+    L += [f"# {project} — данни от чертежите", '',
+          f"Обединено от Drawing assistant (Path 1): DWG `{M.get('dwg')}`, PDF `{M.get('pdf')}`. Всяка стойност е с "
+          f"източник; стойности само от сканиране (прочетени от AI) са „please check“. Празните полета горе: "
+          f"чертежите не ги съдържат" + (f", или източниците се разминават ({', '.join(conflicts)})." if conflicts else '.'), '',
+          '## Данни и източници'] + body
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, 'w', encoding='utf-8').write(chr(10).join(L) + chr(10))
+    return path
+
+
 if __name__ == '__main__':
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    o = merge(sys.argv[1], sys.argv[2])
-    print(open(os.path.join(ROOT, 'data', sys.argv[1], 'merged_facts.md'), encoding='utf-8').read())
+    dwg = None if sys.argv[1] == '-' else sys.argv[1]
+    o = merge(dwg, sys.argv[2])
+    print(open(os.path.join(ROOT, 'data', dwg or sys.argv[2], 'merged_facts.md'), encoding='utf-8').read())

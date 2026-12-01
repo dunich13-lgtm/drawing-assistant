@@ -23,7 +23,7 @@ import re
 import sys
 
 import pymupdf
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -196,6 +196,75 @@ def window_bodies(pg, scale):
     return n
 
 
+WALL_LAYER = re.compile(r'стен|wall|зид|bearing|structural|masonry|тухл|бетон', re.I)
+DIM_LAYER = re.compile(r'dim|размер|оразм', re.I)
+DIM_TEXT = re.compile(r'\d{1,3}(?:[  ]?\d{3})*(?:[.,]\d+)?')
+
+
+def overall_size(pg, scale):
+    """Overall size from the drawings on wall layers (m at the sheet's scale): the whole plan, and each building
+    (wall groups more than 2 m apart, at least 5 m wide)."""
+    k = PT * scale / 1000
+    rs = [box(*(v * k for v in d['rect'])) for d in pg.get_drawings() if WALL_LAYER.search(d.get('layer') or '')]
+    if not rs:
+        return None
+    u = unary_union([r.buffer(1.0) for r in rs])
+    parts = [g for g in getattr(u, 'geoms', [u]) if min(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1]) > 5]
+    if not parts:
+        return None
+    size = lambda b: [round(b[2] - b[0] - 2, 2), round(b[3] - b[1] - 2, 2)]
+    return dict(whole=size(unary_union(parts).bounds), buildings=[size(g.bounds) for g in parts])
+
+
+def dimensions(pg, texts, scale):
+    """Dimension numbers on dimension layers, each checked against its own dimension line: the distance between the
+    extension lines on either side of the number, at the sheet's scale. That gives the unit (cm / mm / m) and shows
+    dimension texts that were typed over (written value != drawn length)."""
+    segs = [LineString([(a, b), (c, e)]) for d in pg.get_drawings() if DIM_LAYER.search(d.get('layer') or '')
+            for a, b, c, e in segments(d) if math.hypot(c - a, e - b) > 2]
+    if not segs:
+        return None
+    tree = STRtree(segs)
+    out = []
+    for t in texts:
+        s_ = t[0].strip()
+        if not DIM_TEXT.fullmatch(s_):
+            continue
+        v = float(s_.replace(' ', '').replace(' ', '').replace(',', '.'))
+        x0, y0, x1, y1 = t[1]
+        c = Point((x0 + x1) / 2, (y0 + y1) / 2)
+        horiz = (x1 - x0) >= (y1 - y0)
+        best = None
+        for i in tree.query(c.buffer(4)):
+            g = segs[i]
+            (ax, ay), (bx, by) = g.coords
+            if horiz != (abs(bx - ax) >= abs(by - ay)) or not 0.15 * g.length < g.project(c) < 0.85 * g.length:
+                continue
+            if best is None or g.distance(c) < best[0]:
+                best = (g.distance(c), g)
+        if not best or best[0] > 3.5:
+            continue
+        g = best[1]
+        (ax, ay), (bx, by) = g.coords
+        ang = math.atan2(by - ay, bx - ax)
+        pr, cuts = g.project(c), []
+        for j in tree.query(g.buffer(0.3)):
+            (ex, ey), (fx, fy) = segs[j].coords
+            if abs(math.sin(math.atan2(fy - ey, fx - ex) - ang)) < 0.98:      # extension lines: at right angles
+                continue
+            x = segs[j].intersection(g.buffer(0.3))
+            if not x.is_empty:
+                cuts.append(g.project(x.centroid))
+        lo = max((q for q in cuts if q < pr - 0.5), default=None)
+        hi = min((q for q in cuts if q > pr + 0.5), default=None)
+        if lo is None or hi is None:
+            continue
+        L = (hi - lo) * scale / 1000
+        unit = next((u for f, u in ((100, 'cm'), (1000, 'mm'), (1, 'm')) if abs(v / f - L) <= max(0.02 * L, 0.011)), None)
+        out.append(dict(text=s_, value=v, drawn_m=round(L, 3), unit=unit, horizontal=horiz, at_mm=[round(c.x), round(c.y)]))
+    return out
+
+
 def scan_page(path, i, size_mm, reading):
     """A scanned page: its facts are what the AI reader saw (tools/scan_reader.py -> scan_readings.json), every
     value marked "please check". Without a reading the page is only listed (nothing is guessed)."""
@@ -313,6 +382,21 @@ def read_page(path, i, pg, scale_answer, readings=None):
         if sc:
             F['door_arcs'] = dict(value=door_arcs(pg, sc), source=src(f'door swing arcs in the vector drawing (radius '
                                                                        f'0.55-1.3 m at 1:{sc})'), confidence='medium')
+        size = overall_size(pg, sc) if sc else None
+        if size:
+            F['overall_size'] = dict(value=size['whole'], buildings=size['buildings'], unit='m',
+                                     source=src(f'drawings on wall layers at 1:{sc} (outer extents)'), confidence='medium')
+        dims = dimensions(pg, texts, sc) if sc else None
+        if dims:
+            ok = [d for d in dims if d['unit']]
+            unit = collections.Counter(d['unit'] for d in ok).most_common(1)[0][0] if ok else None
+            f_ = {'cm': 100, 'mm': 1000, 'm': 1}.get(unit, 1)
+            longest = [max((d['value'] / f_ for d in ok if d['horizontal'] == h), default=None) for h in (True, False)]
+            F['dimensions'] = dict(value=len(dims), agree=len(ok), unit=unit, longest_m=longest,
+                                   differ=[dict(text=d['text'], drawn_m=d['drawn_m'], at_mm=d['at_mm'])
+                                           for d in dims if not d['unit']],
+                                   source=src(f'dimension texts on dimension layers, each checked against its drawn line at 1:{sc}'),
+                                   confidence='high' if ok else 'please check')
         tags = window_tags(pg, texts)
         bodies = window_bodies(pg, sc) if sc else None
         if tags is not None or bodies is not None:

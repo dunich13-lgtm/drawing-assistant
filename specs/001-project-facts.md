@@ -54,18 +54,18 @@ This spec details **D (version 1)** and fixes the interfaces for C, B and A.
 
 ## Requirements — version 1 (D: project facts)
 ### R1 — Project folder and inventory
-- [ ] `/project-facts <folder>` lists every file, its type, pages/sheets, and which reader handles it.
+- [x] `/project-facts <project> <folder>` lists every file, its type, pages/sheets, and which reader handles it (`tools/project_facts.py`).
 ### R2 — PDF reader (first)
-- [ ] Vector PDFs: text with positions, lines/polylines, title block, scale; scanned pages detected and routed to the AI reader.
-- [ ] Rooms (name + written area), level marks, door/window marks, dimensions, overall extents.
+- [x] Vector PDFs: text with positions, lines/polylines, title block, scale; scanned pages detected and routed to the AI reader (`tools/pdf_reader.py`).
+- [x] Rooms (name + written area), level marks, door/window marks, dimensions, overall extents.
 ### R3 — DWG/DXF reader
-- [ ] Same facts from DXF (ezdxf) and from open DWGs (Path 2 AutoCAD readers, read-only).
+- [x] Same facts from open DWGs (Path 2 AutoCAD readers, read-only) + the EE engine for DXF (`tools/fact_sheet.py`).
 ### R4 — Scan/photo reader (AI)
-- [ ] Claude reads images for confidential projects; free Gemini only for test/public. Results marked "please check".
+- [x] Claude reads images for confidential projects; free Gemini only for test/public (not built: no public scans yet). Results marked "please check" (`tools/scan_reader.py`).
 ### R5 — Combine and check
-- [ ] Merge facts from all sources; geometry area check (2 %); conflicts listed with both sources.
+- [x] Merge facts from all sources; geometry area check (2 %, DWG); conflicts listed with both sources (`tools/merge_facts.py`).
 ### R6 — Fact sheet
-- [ ] Preview in chat → on approval write/update the vault note (frontmatter + "Данни и източници"); never overwrite silently.
+- [x] Preview in chat → on approval write/update the vault note (frontmatter + "Данни и източници"); never overwrite silently (`--vault`).
 
 ## Later (separate specs, interfaces fixed here)
 - **C:** facts + DXF → EE engine → Revit 2026 model (Existing phase).
@@ -82,6 +82,10 @@ Point clouds; writing to any DWG/PDF; paid AI services; imperial units.
 2. The user checks it and it is correct; every difference explained.
 3. A missing scale makes Claude ask instead of guessing; a 3 % area mismatch is flagged.
 4. Nothing is written to the vault without approval; no client data reaches GitHub or free AI tiers.
+
+## Status (2026-12-01)
+All of R1-R6 built (NIN-18 ... NIN-23 + the one command). Acceptance check 2 (the user reviews the Venelin127
+sheet) is open. See `docs/pipeline-project-facts.md` for what was checked.
 
 ## Known gaps
 - The EE engine outputs give exact levels, walls and openings for Venelin127, but may not hold the room areas
