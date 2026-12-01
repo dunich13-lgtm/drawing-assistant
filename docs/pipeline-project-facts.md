@@ -50,3 +50,16 @@ unsure: faint WC areas, one overprinted balcony label).
 `tools/acad/acad_plot_pdf.ps1 -Drawing <copy> -Out <pdf> [-Scale 100] [-Window x0,y0,x1,y1]` plots a drawing copy (closed
 without saving). Use `-Window` when the extents are wrong (a stray point far away). The PDF viewer may open each
 plotted file and lock it: write to a new name then.
+
+## Revit build (EE builder via the Revit MCP) - notes from the Benkovski rebuild (2026-12-01)
+- New project: `revit.create_new_document` with the template
+  `C:\Users\Nino\Downloads\CAB_Revit_Templates\CAB_Revit_Templates\Template_EE_Revit.rte` (newest). Not saved unless
+  the user says so. The bridge's `doc` is the ACTIVE document: pick the target by title
+  (`[x for x in doc.Application.Documents if x.Title == "Project1" and not x.PathName][0]`) and pass it to `Stage`.
+- Stages in order: levels, walls_outer, slabs, walls_inner, columns, openings, roofs, attach, chimneys, stairs, rooms,
+  verify. A few levels per call (the bridge times out after 30 s; stages are idempotent, so a rerun is safe).
+- **Stairs raise a warning that blocks Revit** ("The Actual Run Width ... is less than the Minimum Run Width"): wrap
+  the stairs (and rooms) calls in an `Application.FailuresProcessing` handler that calls
+  `FailuresAccessor.DeleteAllWarnings()` (warnings only - errors still stop), and remove the handler afterwards.
+- Benkovski result: walls 1250/1254, doors+windows 359/373, rooms 130/130, roof + 73 attached walls, 25 chimneys,
+  17 stairs.
