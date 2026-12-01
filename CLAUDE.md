@@ -13,6 +13,7 @@ This folder holds the И4 course work (source: maitapp.com/i4/programa/day0/).
 ## Two build paths
 - **Path 1: drawings → project facts → Revit.** `/project-facts <project> <folder>` (skill in
   `.claude/skills/project-facts/`): PDFs, scans, photos (+ DWG facts) → one fact sheet with sources → vault note after OK.
+  `/project-documents <project>` (spec 003): the note (.docx), schedules and КС (.xlsx) from the facts + the Revit model.
   Read `docs/pipeline-project-facts.md` first. Revit: EE engine (`C:\EE_engine`) via `tools/ee_export.py --run`. Spec: `specs/001`.
 - **`/build-3d <project>`** (skill in `.claude/skills/build-3d/`) runs Path 2 end to end: measures what the drawing
   contains, asks only what it can't, builds, verifies, reports. Projects so far: `venelin_r4`, `harmanli`, `benkovski`.

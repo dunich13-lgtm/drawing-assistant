@@ -77,6 +77,9 @@ plotted file and lock it: write to a new name then.
   17 stairs.
 
 ## Documents from the facts (spec 003)
+One command: `python tools/project_documents.py <p> [--ks-reference <КС.pdf>]` (skill `/project-documents`) runs the
+steps below and writes `<p>_документи.md` (made / to check / КС differences / on hold / open).
+
 | Step | Tool | Output (data/<p>/documents/) |
 |---|---|---|
 | Note (.docx) | `tools/note_docx.py <p>` (office details once: `--office-from <real note.pdf>` -> data/_office/office.json) | `<p>_записка.docx` + `<p>_записка_източници.md` (checks, value -> source) |

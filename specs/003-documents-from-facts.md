@@ -20,16 +20,16 @@ quantities — as drafts the architect checks and edits, never as finished docum
 
 ## Requirements
 ### R1 — Note (Word)
-- [ ] `tools/note_docx.py <project>`: fills the ZAPISKA structure from `merged_facts.json`; every fact with a footnote / comment naming its source; conflicts listed in an appendix "За проверка".
-- [ ] Drafted prose from the detail sheets (layers and thicknesses), schedules (types, U-values) and plans (floors, use); marked "проект – моля проверете".
+- [x] `tools/note_docx.py <project>`: fills the ZAPISKA structure from `merged_facts.json`; every fact with a footnote / comment naming its source; conflicts listed in an appendix "За проверка".
+- [x] Drafted prose from the detail sheets (layers and thicknesses), schedules (types, U-values) and plans (floors, use); marked "проект – моля проверете".
 ### R2 — Schedules (Excel, from Revit)
-- [ ] Door and window schedules from the Revit model (type, size, count per floor and facade, area), via the existing skills.
-- [ ] Checked against the drawings' schedules (count per type) and the plans' type marks; differences flagged.
+- [x] Door and window schedules from the Revit model (type, size, count per floor and facade, area), via the existing skills.
+- [x] Checked against the drawings' schedules (count per type) and the plans' type marks; differences flagged.
 ### R3 — BOQ / КС (Excel, from Revit)
-- [ ] Position list read from a reference КС (PDF/Excel) or a saved list; quantity rules per position (e.g. facade insulation m2 = outer wall area − openings, window sills m = sum of window widths).
-- [ ] Quantities from the Revit model; unmeasurable positions empty and marked; each quantity with its rule.
+- [x] Position list read from a reference КС (PDF/Excel) or a saved list; quantity rules per position (e.g. facade insulation m2 = outer wall area − openings, window sills m = sum of window widths).
+- [x] Quantities from the Revit model; unmeasurable positions empty and marked; each quantity with its rule.
 ### R4 — One command
-- [ ] `/project-documents <project>`: note + schedules + КС into `data/<project>/documents/`, with a short report of what is drafted, what is missing, what disagrees.
+- [x] `/project-documents <project>`: note + schedules + КС into `data/<project>/documents/`, with a short report of what is drafted, what is missing, what disagrees.
 
 ## Out of scope
 New design decisions (Claude drafts what the drawings show, the architect decides); prices in the КС; other parts
@@ -40,6 +40,13 @@ New design decisions (Claude drafts what the drawings show, the architect decide
 2. Benkovski: window / door counts per type equal the real schedules (123 windows in 25 types, 23 doors in 12 types), and the П5 discrepancy is reported.
 3. Benkovski: КС quantities within 5 % of the real КС for every position the model can measure; the rest marked.
 4. Nothing invented: every drafted paragraph is marked; nothing is written outside `data/<project>/documents/`.
+
+## Status (2026-12-01)
+Built: NIN-25 ... NIN-30. Benkovski: note facts 11/11 equal to the real ZAPISKA R5, drafted prose matches its measures
+(condition / structure / other parts marked as gaps); windows 120 in the model vs 123 in the schedule (-2.4 %), design
+types not in the survey model (split approximate); КС 30 of 68 measured, 16 within 5 % (facade from the facade sheets
+1306 vs 1312, scaffold, roof, chimneys, joinery), 38 by hand, 10 positions on hold at the user's request (downpipes,
+gutters, fire strips, basement ceiling, plinth). Acceptance check 3 (all measurable within 5 %) is therefore partial.
 
 ## Open questions
 - Revit model: the Benkovski model is in memory (unsaved "Project1"); building the documents needs it open or saved.
