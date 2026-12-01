@@ -35,7 +35,7 @@ RULES = [
     (r'шпакловка по фасадни', 'revit:facade_net_area', 'outer wall area above ±0.00 minus openings (+ reveals: please check)'),
     (r'XPS.*сутерен|мозаечна.*цокъл', 'revit:plinth_area', 'basement outer wall area above ground minus openings'),
     (r'противопожарни ивици', 'revit:fire_strips_area', 'strip length along each floor x strip width (please check)'),
-    (r'обръщане.*прозоречни|около прозоречни отвори', 'schedule:reveal_area', 'window perimeter (3 sides) x reveal depth'),
+    (r'обръщане.*прозоречни|около прозоречни отвори', 'schedule:reveal_area', 'window perimeter (4 sides) x reveal depth 0.25 m'),
     (r'очукване', 'manual', 'damaged plaster: only a survey shows it'),
     (r'водосточни тръби', 'drawings:downpipe_length', 'downpipe lengths (facades, Path 2)'),
     (r'улук', 'drawings:gutter_length', 'gutter length = eaves length (roof)'),
@@ -50,8 +50,8 @@ RULES = [
     (r'входна.*врата|алуминиев профил', 'schedule:area_entrance_doors', 'schedule area of the aluminium entrance doors'),
     (r'врата към сутерен', 'schedule:area_basement_door', 'schedule area of the basement door'),
     (r'демонтаж на стара дограма', 'schedule:area_rest', 'the joinery replaced = the new joinery of position U=1.20'),
-    (r'перваз', 'schedule:sill_length', 'sum of window widths'),
-    (r'вътрешно обръщане', 'schedule:inner_reveal_length', 'window perimeters (3 sides)'),
+    (r'перваз', 'schedule:sill_length', 'sum of the widths of all windows'),
+    (r'вътрешно обръщане', 'schedule:inner_reveal_length', '3 sides of the windows and the PVC balcony doors'),
 ]
 
 
@@ -195,7 +195,8 @@ def schedule_measures(project, used):
              area_entrance_doors=S(lambda r: r['kind'] == 'doors' and 'входна' in r['text']),
              area_basement_door=S(lambda r: r['kind'] == 'doors' and 'сутерен' in r['text']),
              sill_length=round(sum(r['size'][0] / 100 * r['n'] for r in W), 2),
-             inner_reveal_length=round(sum((r['size'][0] + 2 * r['size'][1]) / 100 * r['n'] for r in W), 2),
+             inner_reveal_length=round(sum((r['size'][0] + 2 * r['size'][1]) / 100 * r['n'] for r in R if r['size'] and (
+                 r['kind'] == 'windows' or 'PVC' in r['text'])), 2),          # windows + PVC balcony doors (user, 2026-12-01)
              reveal_area=round(sum(2 * (r['size'][0] + r['size'][1]) / 100 * r['n'] for r in W) * REVEAL_DEPTH, 2))
     m['area_rest'] = round(S(lambda r: True) - sum(m[k] for k in ('area_u140', 'area_entrance_doors', 'area_basement_door')
                                                    if k in used), 2)
@@ -213,8 +214,12 @@ def main():
     pos = parse_ks(pdf)
     for p in pos:
         p['rule'], p['what'] = rule_for(p['text'], p['unit'])
-        if str(p['no']) in answers:
-            p['rule'], p['what'] = answers[str(p['no'])], "the user's answer"
+        a = answers.get(str(p['no']))
+        if isinstance(a, dict):                          # {"rule": ..., "note": ...}
+            p['rule'] = a.get('rule', p['rule'])
+            p['what'] += f" - {a['note']}" if a.get('note') else ''
+        elif a:
+            p['rule'], p['what'] = a, "the user's answer"
     out = os.path.join(pdir, 'documents')
     os.makedirs(out, exist_ok=True)
     src = {k: sum(1 for p in pos if p['rule'].split(':')[0] == k) for k in ('revit', 'schedule', 'drawings', 'percent', 'manual')}
