@@ -107,6 +107,54 @@ def facade_silhouettes(project, top=None):
     return out
 
 
+def dwg_facades(project):
+    """The facades as drawn in the DWG (the EE engine's facade copies, data/<p>/ee_input/facade_*.dxf, mm): per facade
+    the hatch areas by insulation layer (EPS / XPS / mineral-wool fire strips), its width (the insulation hatches'
+    extent), and the downpipes (tall thin entities on the gutter layer). The user's choice (2026-12-01): facades,
+    plinth, fire strips, gutters and downpipes come from the drawn facades, not from the model."""
+    import ezdxf
+    from ezdxf import bbox as zbbox
+    from ezdxf import path as zpath
+    out = {}
+    for f in sorted(glob.glob(os.path.join(ROOT, 'data', project, 'ee_input', 'facade_*.dxf'))):
+        msp = ezdxf.readfile(f).modelspace()
+        title = next((re.sub(r'\\[^;]*;|[{}]', '', e.text).strip() for e in msp.query('MTEXT') if 'асада' in (e.text or '')),
+                     os.path.basename(f))
+        per, ext = {}, []
+        for h in msp.query('HATCH'):
+            lay = h.dxf.layer
+            kind = ('strips' if re.search(r'вата|ивиц', lay, re.I) else 'xps' if re.search(r'XPS', lay, re.I)
+                    else 'eps' if re.search(r'EPS', lay, re.I) else None) if re.search(r'Изолац|insul', lay, re.I) else None
+            if not kind:
+                continue
+            g = None
+            for p in zpath.from_hatch(h):
+                pts = [(v.x, v.y) for v in p.flattening(5)]
+                if len(pts) >= 3:
+                    q = Polygon(pts).buffer(0)
+                    g = q if g is None else g.symmetric_difference(q)
+            if g is not None and not g.is_empty:
+                per.setdefault(kind, []).append(g)
+                ext.append(g.bounds)
+        area = {k: round(unary_union(v).area / 1e6, 2) for k, v in per.items()}
+        width = (max(b[2] for b in ext) - min(b[0] for b in ext)) / 1000 if ext else 0
+        pipes = []
+        for e in msp:
+            if not re.search(r'Улуц|gutter|водост', e.dxf.layer, re.I):
+                continue
+            b = zbbox.extents([e], fast=True)
+            if b.has_data and b.size.y / 1000 > 5 and b.size.x / 1000 < 0.5:
+                pipes.append((b.extmin.x / 1000, b.extmax.x / 1000, b.size.y / 1000))
+        merged = []
+        for x0, x1, hgt in sorted(pipes):
+            if merged and x0 - merged[-1][1] < 0.35:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], x1), max(merged[-1][2], hgt))
+            else:
+                merged.append((x0, x1, hgt))
+        out[title] = dict(area=area, width=round(width, 2), downpipes=len(merged), downpipe_length=round(sum(m[2] for m in merged), 2))
+    return out
+
+
 def measures(project):
     pdir = os.path.join(ROOT, 'data', project)
     D = os.path.join(pdir, 'documents')
@@ -193,6 +241,38 @@ def measures(project):
     if ev and ev[0].get('outline'):
         M['gutter_length'] = round(Polygon(ev[0]['outline']).exterior.length, 2)
         why['gutter_length'] = 'eaves outline length (Path 2), all sides'
+    # the drawn facades of the DWG (hatches by insulation layer, downpipes) override the estimates above
+    F = dwg_facades(project)
+    if F:
+        M['_dwg_facades'] = F
+        n = len(F)
+        tot = lambda k: round(sum(f['area'].get(k, 0) for f in F.values()), 2)
+        if tot('eps'):
+            M['facade_net_area'] = round(tot('eps') + tot('strips'), 2)
+            why['facade_net_area'] = f'{n} drawn facades (DWG): EPS hatches {tot("eps")} + fire-strip hatches {tot("strips")} m2'
+        if tot('strips'):
+            M['fire_strips_area'] = tot('strips')
+            why['fire_strips_area'] = f'{n} drawn facades (DWG): mineral-wool fire-strip hatches (Наредба Із-1971, чл. 14, ал. 17)'
+        if tot('xps'):
+            M['plinth_area'] = tot('xps')
+            why['plinth_area'] = f'{n} drawn facades (DWG): XPS plinth hatches'
+        W = round(sum(f['width'] for f in F.values()), 2)
+        M['gutter_length'] = W
+        why['gutter_length'] = f'{n} drawn facades (DWG): the facades\' widths at the eaves, all facades (user, 2026-12-01)'
+        H = None
+        rp = os.path.join(pdir, 'documents', 'ks_rules.json')
+        if os.path.exists(rp):
+            for p in json.load(open(rp, encoding='utf-8'))['positions']:
+                m = re.search(r'H\s*=\s*(\d+(?:[.,]\d+)?)\s*м', p['text']) if p['rule'].endswith('facade_gross_area') else None
+                if m:
+                    H = float(m.group(1).replace(',', '.'))
+        if H:
+            M['facade_gross_area'] = round(W * H, 2)
+            why['facade_gross_area'] = f'{n} drawn facades (DWG): widths {W} m x scaffold height {H:g} m (from the КС text)'
+        if sum(f['downpipes'] for f in F.values()):
+            M['downpipe_count'] = sum(f['downpipes'] for f in F.values())
+            M['downpipe_length'] = round(sum(f['downpipe_length'] for f in F.values()), 2)
+            why['downpipe_count'] = why['downpipe_length'] = f'{n} drawn facades (DWG): downpipes on the gutter layer'
     return M, why
 
 
@@ -209,7 +289,10 @@ def main():
     for p in pos:
         r = p['rule']
         q, src = None, ''
-        if r.startswith('percent:'):
+        if r.startswith('answer'):                       # a project answer the user gives once ('answer:63.71')
+            v = r.split(':', 1)[1] if ':' in r else ''
+            q, src = (float(v.replace(',', '.')), "the user's answer") if re.fullmatch(r'[\d.,]+', v) else (None, '')
+        elif r.startswith('percent:'):
             _, n, kind, meas = r.split(':')
             if meas in M:
                 q, src = round(M[meas] * int(n) / 100, 2), f'{n} % of {meas} ({why.get(meas, "")})'

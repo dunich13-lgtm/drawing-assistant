@@ -104,6 +104,11 @@ def main():
             L += [f"| {p['no']} | {p['text'][:60]} | {p['measured']} | {p['qty']} | {p['diff_pct']:+.1f} | {p['measured_from'][:70]} |"
                   for p in off]
             L.append('')
+        ask = [p for p in K if p['rule'].startswith('answer') and p.get('measured') is None]
+        if ask:
+            L += ['Questions for you (one answer per project, kept in ks_rules_answers.json as {"<№>": {"rule": "answer:<value>"}}):', '']
+            L += [f"- {p['no']} {p['text'][:60]} ({p['unit']}): {p['what']}" for p in ask]
+            L.append('')
         if held:
             L += ['On hold (the user, to look at later):', '']
             L += [f"- {p['no']} {p['text'][:60]}: ours {p.get('measured')}, reference {p['qty']}" for p in held]
