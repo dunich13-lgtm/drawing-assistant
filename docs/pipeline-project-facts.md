@@ -75,3 +75,22 @@ plotted file and lock it: write to a new name then.
   `FailuresAccessor.DeleteAllWarnings()` (warnings only - errors still stop), and remove the handler afterwards.
 - Benkovski result: walls 1250/1254, doors+windows 359/373, rooms 130/130, roof + 73 attached walls, 25 chimneys,
   17 stairs.
+
+## Documents from the facts (spec 003)
+| Step | Tool | Output (data/<p>/documents/) |
+|---|---|---|
+| Note (.docx) | `tools/note_docx.py <p>` (office details once: `--office-from <real note.pdf>` -> data/_office/office.json) | `<p>_записка.docx` + `<p>_записка_източници.md` (checks, value -> source) |
+| Revit export | in the bridge: `from System.IO import File; exec(File.ReadAllText(r"...\tools\revit\export_for_documents.py"))` (set PROJECT, DOC_TITLE) | `revit_openings / walls / roofs / floors.tsv` |
+| Schedules | `tools/revit_schedules.py <p>` | `<p>_спецификации.xlsx` (model per size and floor; check against the PDF schedule) |
+| КС rules | `tools/ks_rules.py <p> <reference КС.pdf>` (user answers: data/<p>/ks_rules_answers.json) | `ks_rules.md / .json` |
+| КС quantities | `tools/ks_measure.py <p>` | `<p>_КС.xlsx` (ours, reference, difference; blue rows by hand) |
+
+What the model can and cannot say (Benkovski, 2026-12-01):
+- The model is the SURVEYED building: opening sizes are the openings, not the new frames, and the design's types
+  (П1, П2 ...) are not in it. Schedules are compared by totals (windows 120 vs 123, -2.4 %); the type split is
+  approximate (nearest size).
+- Outer walls include party walls (калкан), which are not insulated: facade quantities come from the FACADE SHEETS
+  (silhouette ±0.00 to the top floor level, minus the schedule's joinery): 1306 vs 1312 m2 (-0.5 %); scaffold to the
+  height in the КС text (18 m): 1717 vs 1770 (-3.0 %). Roof 701 vs 685 (+2.4 %), chimneys 24 = 24.
+- Not reliable yet: fire strips (+21 %), gutters (all eave sides vs the КС's), downpipes (only those drawn), the
+  basement ceiling (+60 %), the plinth (no terrain mark).

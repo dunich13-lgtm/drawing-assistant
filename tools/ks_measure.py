@@ -50,6 +50,63 @@ def outlines(pdir):
     return out
 
 
+def facade_silhouettes(project, top=None):
+    """Each facade sheet's building silhouette (m2) from ±0.00 up to `top` (default: the highest floor level below the
+    ridge): the sheet's level marks give height per point, the drawn lines (not hatches, texts, title block) give the
+    facade's width in 60 height bands (the widest run with gaps under 2 m). {sheet title: m2}."""
+    import numpy as np
+    import pymupdf
+    import pdf_reader as PR
+    pdir = os.path.join(ROOT, 'data', project)
+    P = json.load(open(os.path.join(pdir, 'pdf_facts.json'), encoding='utf-8'))
+    plan_levels = sorted({p['facts']['level']['value'] for p in P['pages'] if p['kind'] == 'plan' and 'level' in p['facts']})
+    out = {}
+    for p in P['pages']:
+        sc = p.get('facts', {}).get('scale', {}).get('value')
+        if p['kind'] != 'facade' or not sc:
+            continue
+        path = os.path.join(P['folder'], p['file'])
+        if not os.path.exists(path):
+            continue
+        pg = pymupdf.open(path)[p['page'] - 1]
+        k = PR.PT * sc / 1000                                    # pt -> m
+        marks = [((b[1] + b[3]) / 2 / PR.PT, (-1 if m.group(1) == '-' else 1) * PR.num(m.group(2)))
+                 for t in PR.page_texts(pg) for b in [t[1]] for m in [PR.LEVEL.fullmatch(t[0].strip())] if m]
+        if len({v for _, v in marks}) < 2:
+            continue
+        b_, a_ = np.polyfit([v for _, v in marks], [y for y, _ in marks], 1)
+        t_ = top if top is not None else max([v for v in plan_levels if v < max(v for _, v in marks)] or [max(v for _, v in marks)])
+        y0, y1 = a_ + b_ * 0.0, a_ + b_ * t_
+        segs = []
+        for dr in pg.get_drawings():
+            if dr.get('type') == 'f' or re.search(r'HATCH|TХТ|Антетка|Ниво|PDF_Drawing|dim|Dim', dr.get('layer') or ''):
+                continue
+            for it in dr['items']:
+                if it[0] == 'l':
+                    segs.append((it[1].x, it[1].y, it[2].x, it[2].y))
+                elif it[0] == 're':
+                    r = it[1]
+                    segs += [(r.x0, r.y0, r.x1, r.y0), (r.x0, r.y1, r.x1, r.y1)]
+        lo, hi = min(y0, y1), max(y0, y1)
+        step, area = (hi - lo) / 60, 0.0
+        for j in range(60):
+            a, b = lo + j * step, lo + (j + 1) * step
+            xs = sorted(x for (xa, ya, xb, yb) in segs if min(ya, yb) <= b and max(ya, yb) >= a for x in (xa, xb))
+            best, s, prev = 0.0, None, None
+            for x in xs:
+                if s is None:
+                    s = prev = x
+                elif x - prev > 2.0 / k:
+                    best, s, prev = max(best, prev - s), x, x
+                else:
+                    prev = x
+            if s is not None:
+                best = max(best, prev - s)
+            area += best * step
+        out[f"{p['title']} ({p['file']} p.{p['page']})"] = round(area * k * k, 1)
+    return out
+
+
 def measures(project):
     pdir = os.path.join(ROOT, 'data', project)
     D = os.path.join(pdir, 'documents')
@@ -80,11 +137,25 @@ def measures(project):
                 outer.append(dict(L=L, elev=elev, length=float(w['length']), height=float(w['height']), area=float(w['area'])))
         M.setdefault('_shell', {})[L] = dict(area=round(Polygon(ring).area, 1), perimeter=round(ring.length, 1))
     above = [w for w in outer if w['elev'] >= -0.01]
+    # facades as drawn (the user's choice, 2026-12-01): the model's outer walls also hold the party walls (калкан),
+    # which are not insulated; the facade sheets show only the facades. Net = silhouettes - the schedule's joinery.
+    sil = facade_silhouettes(project)
+    joinery = sum(r['area'] for r in ks_rules.schedule_rows(project))
+    if sil:
+        M['_facades'] = sil
+        M['facade_net_area'] = round(sum(sil.values()) - joinery, 2)
+        why['facade_net_area'] = (f'{len(sil)} facade sheets, silhouette ±0.00 to the top floor level {sum(sil.values()):.1f} m2 '
+                                  f'- schedule joinery {joinery:.1f} m2')
+        sil18 = facade_silhouettes(project, top=18.0)
+        M['facade_gross_area'] = round(sum(sil18.values()), 2)
+        why['facade_gross_area'] = f'{len(sil18)} facade sheets, silhouette ±0.00 to +18.00 (scaffold height)'
+        M['_model_outer_net'] = round(sum(w['area'] for w in above), 2)
     base = [w for w in outer if w['elev'] < -0.01]
-    M['facade_net_area'] = round(sum(w['area'] for w in above), 2)
-    why['facade_net_area'] = f'{len(above)} outer walls above ±0.00, Revit area (openings out)'
-    M['facade_gross_area'] = round(sum(w['length'] * w['height'] for w in above), 2)
-    why['facade_gross_area'] = f'{len(above)} outer walls above ±0.00, length x height'
+    if 'facade_net_area' not in M:                      # no facade sheets: the model's outer walls (party walls included)
+        M['facade_net_area'] = round(sum(w['area'] for w in above), 2)
+        why['facade_net_area'] = f'{len(above)} outer walls above ±0.00, Revit area (party walls included: please check)'
+        M['facade_gross_area'] = round(sum(w['length'] * w['height'] for w in above), 2)
+        why['facade_gross_area'] = f'{len(above)} outer walls above ±0.00, length x height (party walls included)'
     # plinth: from the terrain mark below ±0.00 (the highest negative level mark that is not a floor level) up to 0.00
     P = json.load(open(os.path.join(pdir, 'pdf_facts.json'), encoding='utf-8'))
     floors = {round(e, 2) for _, e in outl.values()}
