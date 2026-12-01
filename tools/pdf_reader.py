@@ -15,6 +15,7 @@ Usage: python tools/pdf_reader.py <project> <folder with PDFs | one bundled PDF>
 import argparse
 import collections
 import glob
+import hashlib
 import json
 import math
 import os
@@ -195,13 +196,44 @@ def window_bodies(pg, scale):
     return n
 
 
-def read_page(path, i, pg, scale_answer):
+def scan_page(path, i, size_mm, reading):
+    """A scanned page: its facts are what the AI reader saw (tools/scan_reader.py -> scan_readings.json), every
+    value marked "please check". Without a reading the page is only listed (nothing is guessed)."""
+    page = dict(file=os.path.basename(path), page=i + 1, kind='scan', sheet_mm=size_mm, facts={})
+    if not reading:
+        page['note'] = 'a scan (no text layer): run tools/scan_reader.py tiles, read the tiles, then rerun'
+        return page
+    src = f"{os.path.basename(path)} p.{i + 1}: scan read by AI (Claude)"
+    pc = 'please check'
+    page['kind'] = reading.get('kind', 'other')
+    page['title'] = reading.get('title', '')
+    page['scan'] = True
+    F = page['facts']
+    if reading.get('level') is not None:
+        F['level'] = dict(value=reading['level'], source=f"{src}: {reading.get('level_source', 'title')}", confidence=pc)
+    if reading.get('level_marks'):
+        F['level_marks'] = dict(value=sorted(reading['level_marks']), source=f'{src}: level marks', confidence=pc)
+    if reading.get('rooms') is not None:
+        rooms = [dict(name=r['name'], area_written_m2=r['area_m2'], unsure=bool(r.get('unsure')))
+                 for r in reading['rooms'] if not r.get('unsure')]
+        F['rooms'] = dict(value=rooms, source=f'{src}: room names and written areas', confidence=pc,
+                          unsure=[r for r in reading['rooms'] if r.get('unsure')])
+    for k in ('unit_totals', 'gfa_written', 'data_table'):
+        if reading.get(k):
+            F[k] = dict(value=reading[k], source=f'{src}: {k.replace("_", " ")}', confidence=pc)
+    if reading.get('notes'):
+        page['note'] = reading['notes']
+    return page
+
+
+def read_page(path, i, pg, scale_answer, readings=None):
     texts = page_texts(pg)
     size_mm = (round(pg.rect.width * PT), round(pg.rect.height * PT))
     imgs = pg.get_images()
     if not texts and imgs:
-        return dict(file=os.path.basename(path), page=i + 1, kind='scan', sheet_mm=size_mm,
-                    note='no text layer, an image: a scan - to the AI reader (NIN-23), marked "please check"')
+        R = readings or {}
+        fp = hashlib.md5(pg.parent.xref_stream_raw(imgs[0][0])).hexdigest()
+        return scan_page(path, i, size_mm, R.get(f"{os.path.basename(path)} p{i + 1}") or R.get(fp))
     tl = [t for t in texts if t[3] == 'text']
     # the title: the largest line with a title word (a grid bubble 'A' can be larger), else the largest line of words
     worded = [t for t in tl if TITLE_WORDS.search(t[0])] or [t for t in tl if sum(c.isalpha() for c in t[0]) >= 4]
@@ -312,6 +344,7 @@ def write_md(pdir, out, compare=None):
          '| Value | Source | Confidence |', '|---|---|---|']
     data = collections.defaultdict(set)
     srcs = {}
+    cf = lambda src: 'please check' if src and 'scan read by AI' in src else 'high'
     for p in pages:
         for k, v in p['facts'].get('data_table', {}).get('value', {}).items():
             for x in v:
@@ -321,16 +354,18 @@ def write_md(pdir, out, compare=None):
         addr = ', '.join(['гр. ' + t for t in sorted(data.get('town', []))] +
                          ['ул. ' + ' '.join(s_) for s_ in sorted(data.get('street', []))] +
                          ['кв. ' + b for b in sorted(data.get('block', []))] + ['УПИ ' + u for u in sorted(data.get('upi', []))])
-        L.append(f"| Address: **{addr}** | {srcs.get('town') or srcs.get('street')} | high |")
+        L.append(f"| Address: **{addr}** | {srcs.get('town') or srcs.get('street')} | {cf(srcs.get('town') or srcs.get('street'))} |")
     for pid, area in sorted(data.get('plot', [])):
-        L.append(f"| Plot ПИ {pid}: **{area} m2** | {srcs['plot']} | high |")
+        L.append(f"| Plot ПИ {pid}: **{area} m2** | {srcs['plot']} | {cf(srcs['plot'])} |")
     for bid, area in sorted(data.get('building', [])):
-        L.append(f"| Building {bid}, built-up area: **{area} m2** | {srcs['building']} | high |")
+        L.append(f"| Building {bid}, built-up area: **{area} m2** | {srcs['building']} | {cf(srcs['building'])} |")
     for k, label in (('floors', 'Floors'), ('apartments', 'Apartments')):
         if data.get(k):
-            L.append(f"| {label}: **{', '.join(sorted(data[k]))}** | {srcs[k]} | high |")
+            L.append(f"| {label}: **{', '.join(sorted(data[k]))}** | {srcs[k]} | {cf(srcs[k])} |")
     marks = sorted({m for p in pages if p['kind'] in ('facade', 'section') for m in p['facts'].get('level_marks', {}).get('value', [])})
-    L.append(f"| Level marks: **{', '.join(f'{m:+.2f}' for m in marks)}** | facades + section (SHX texts) | high |")
+    scan_marks = any(p.get('scan') and p['facts'].get('level_marks') for p in pages)
+    L.append(f"| Level marks: **{', '.join(f'{m:+.2f}' for m in marks)}** | facades + section "
+             f"({'scans read by AI' if scan_marks else 'SHX texts'}) | {'please check' if scan_marks else 'high'} |")
     sc = sorted({p['facts']['scale']['value'] for p in pages if p['facts'].get('scale', {}).get('value')})
     ssrc = sorted({p['facts']['scale']['confidence'] for p in pages if p['facts'].get('scale')})
     L.append(f"| Scale: **1:{', 1:'.join(map(str, sc)) if sc else '?'}** | {'answered by the user' if 'user' in ssrc else 'on the sheets'} | "
@@ -361,7 +396,9 @@ def write_md(pdir, out, compare=None):
                 matched = sum((kl & gl).values())
                 kw = sum(1 for o in m['openings'] if o['kind'] in ('window', 'vent'))     # the engine calls roof-space windows vents
                 vents = ' (vents in the engine)' if any(o['kind'] == 'vent' for o in m['openings']) else ''
-                row += (f" doors {doors}/{kd} {'✓' if doors == kd else '✗'}; windows {wins}/{kw}{vents} {'✓' if wins == kw else '✗'}; room areas {matched}/{sum(kl.values())} equal"
+                dtxt = f"doors {doors}/{kd} {'✓' if doors == kd else '✗'}" if doors is not None else 'doors not read'
+                wtxt2 = f"windows {wins}/{kw}{vents} {'✓' if wins == kw else '✗'}" if wins is not None else 'windows not read'
+                row += (f" {dtxt}; {wtxt2}; room areas {matched}/{sum(kl.values())} equal"
                         f"{' (the rest: rooms the engine joins, e.g. entrance + corridor, whose two written areas it adds)' if matched < sum(kl.values()) else ''} |")
             else:
                 row += ' - |'
@@ -370,11 +407,11 @@ def write_md(pdir, out, compare=None):
         rooms = p['facts'].get('rooms', {}).get('value', [])
         if not rooms:
             continue
-        L += ['', f"### Rooms {p['facts']['level']['value']:+.2f} ({p['file']} p.{p['page']})", '', '| Room | Written m2 |', '|---|---|']
+        L += ['', f"### Rooms {p['facts']['level']['value']:+.2f} ({p['file']} p.{p['page']}{', scan: please check' if p.get('scan') else ''})", '', '| Room | Written m2 |', '|---|---|']
         L += [f"| {r['name']} | {r['area_written_m2']} |" for r in rooms]
     if out['questions']:
         L += ['', '## Questions', ''] + [f'- {q}' for q in out['questions']]
-    L += ['', '_Read from the PDFs: text layer + SHX text comments + vector door arcs + window tags and window-layer drawings. Nothing written to the vault._']
+    L += ['', '_Read from the PDFs: text layer + SHX text comments + scans read by AI (please check) + vector door arcs + window tags and window-layer drawings. Nothing written to the vault._']
     open(os.path.join(pdir, 'pdf_facts.md'), 'w', encoding='utf-8').write('\n'.join(L) + '\n')
 
 
@@ -384,15 +421,19 @@ def main():
     ap.add_argument('folder', help='a folder of PDFs, or one PDF (a bundle: every page is read)')
     ap.add_argument('--scale', type=int, help='the scale the user gave for sheets that do not say it (1:N)')
     ap.add_argument('--compare-ee', help='EE engine output of the same building (from its DXFs): check every value')
+    ap.add_argument('--scan-readings', help='what the AI read on the scanned pages (default data/<project>/scan_readings.json)')
     a = ap.parse_args()
     pdir = os.path.join(ROOT, 'data', a.project)
     os.makedirs(pdir, exist_ok=True)
+    rp = a.scan_readings or os.path.join(pdir, 'scan_readings.json')
+    import scan_reader
+    readings = scan_reader.load_readings(rp)
     pages = []
     files = [a.folder] if os.path.isfile(a.folder) else sorted(glob.glob(os.path.join(a.folder, '*.pdf')))
     for path in files:
         d = pymupdf.open(path)
         for i, pg in enumerate(d):
-            pages.append(read_page(path, i, pg, a.scale))
+            pages.append(read_page(path, i, pg, a.scale, readings))
     ask = sorted({f"{p['file']} p.{p['page']}" for p in pages if p.get('facts', {}).get('scale', {}).get('confidence') == 'ask'})
     out = dict(project=a.project, folder=a.folder, pages=pages,
                questions=([f"scale of {', '.join(ask)}: the sheets do not say it - answer with --scale N (1:N)"] if ask else []))

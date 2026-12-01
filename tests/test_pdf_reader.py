@@ -56,6 +56,44 @@ def test_door_tags_not_windows():
     assert R.window_bodies(pg, 100) is None
 
 
+def scan_pdf(path):
+    """A one-page 'scan': no text layer, one image."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 40), False)
+    pix.clear_with(200)
+    doc = pymupdf.open()
+    pg = doc.new_page(width=842, height=595)
+    pg.insert_image(pg.rect, pixmap=pix)
+    doc.save(path)
+    return pymupdf.open(path)
+
+
+def test_scan_reading_found_by_fingerprint_and_marked_please_check():
+    import json
+    import tempfile
+    import scan_reader
+    d = tempfile.mkdtemp()
+    doc = scan_pdf(os.path.join(d, 'Scan-1.pdf'))
+    fp = scan_reader.fingerprint(doc, doc[0].get_images()[0][0])
+    os.makedirs(os.path.join(d, 'scan_tiles'))
+    json.dump({'Scan-1.pdf p1': {'fingerprint': fp}}, open(os.path.join(d, 'scan_tiles', 'index.json'), 'w'))
+    json.dump({'Scan-1.pdf p1': {'kind': 'plan', 'title': 'ПЛАН КОТА +2,78', 'level': 2.78,
+                                 'rooms': [{'name': 'кухня', 'area_m2': 8.25}, {'name': 'балкон', 'area_m2': 9.75, 'unsure': True}]}},
+              open(os.path.join(d, 'scan_readings.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+    readings = scan_reader.load_readings(os.path.join(d, 'scan_readings.json'))
+    out = R.read_page('bundle.pdf', 4, doc[0], None, readings)          # another name and page: found by fingerprint
+    assert out['kind'] == 'plan' and out['facts']['level']['value'] == 2.78
+    assert out['facts']['level']['confidence'] == 'please check'
+    assert [r['area_written_m2'] for r in out['facts']['rooms']['value']] == [8.25]     # the unsure one is left out
+    assert len(out['facts']['rooms']['unsure']) == 1
+
+
+def test_scan_without_reading_is_only_listed():
+    import tempfile
+    doc = scan_pdf(os.path.join(tempfile.mkdtemp(), 'Scan-2.pdf'))
+    out = R.read_page('Scan-2.pdf', 0, doc[0], None, {})
+    assert out['kind'] == 'scan' and out['facts'] == {} and 'scan_reader' in out['note']
+
+
 if __name__ == '__main__':
     for n, f in list(globals().items()):
         if n.startswith('test_'):
