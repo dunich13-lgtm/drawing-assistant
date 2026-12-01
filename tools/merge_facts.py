@@ -257,8 +257,31 @@ def merge(dwg_project, pdf_project, out_project=None):
         srcs = ' '.join(r.get('sources', [])) + ' ' + str(r.get('pdf', {}).get('source', ''))
         if 'scan read by AI' in srcs and r['status'] != 'agree':
             r['confidence'] = 'please check'
+    # what the drawings say about the design (spec 003 D2: the note's drafted prose): legend, details, materials, joinery
+    design = dict(legend=[], details=[], layers=[], materials=[], joinery=[])
+    for p in P['pages']:
+        dn = p.get('facts', {}).get('design_notes')
+        if dn:
+            src = f"{p['file']} p.{p['page']}"
+            key = lambda x: re.sub(r'[\s\-]+|\b[ПВ]\d+\b', '', x.upper())     # type marks / dashes do not make a new item
+            for k in ('legend', 'details', 'layers', 'materials'):
+                for x in dn['value'].get(k, []):
+                    if key(x) not in [key(y[0]) for y in design[k]]:
+                        design[k].append([re.sub(r'\s+[ПВ]\d+\b', '', x), src])
+    for kind, parts in sched.items():
+        by_desc = {}
+        for p, v in parts:
+            for r in v['rows']:
+                d = re.split(r'ОТ ИЗПЪЛН|ВСИЧКИ РАЗМЕРИ|ЗАБЕЛЕЖКА', r.get('description') or '')[0]
+                m = re.match(r'.*?U\s*=\s*[\d.,]+\s*W/m2K', d)          # up to its U-value; the rest is the next cell
+                d = (m.group(0) if m else d).strip(' .;')
+                if d:
+                    by_desc.setdefault(d, [[], p['file']])[0].append(r['type'])
+        for d, (types, f) in by_desc.items():
+            design['joinery'].append(dict(kind=kind, types=types, description=d, source=f"{f}: {kind[:-1]} schedule"))
     out = dict(dwg_project=dwg_project, pdf_project=pdf_project, dwg=D.get('drawing'), pdf=P.get('folder'),
-               building=[r for r in rows if r], floors=floors, missing_dwg=D.get('missing', []), questions_pdf=P.get('questions', []))
+               building=[r for r in rows if r], floors=floors, missing_dwg=D.get('missing', []), questions_pdf=P.get('questions', []),
+               design=design)
     pdir = os.path.join(ROOT, 'data', out_project or dwg_project or pdf_project)
     os.makedirs(pdir, exist_ok=True)
     json.dump(out, open(os.path.join(pdir, 'merged_facts.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)

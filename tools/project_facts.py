@@ -89,9 +89,12 @@ def main():
     ap.add_argument('--overwrite', action='store_true', help='replace an existing vault note (only after the user\'s OK)')
     a = ap.parse_args()
     pdir = os.path.join(ROOT, 'data', a.project)
-    os.makedirs(pdir, exist_ok=True)
-
+    if not os.path.isdir(a.folder):
+        sys.exit(f'ERROR no such folder: {a.folder} - nothing written')
     inv = inventory(a.folder)
+    if not any(r for _, _, _, r, _ in inv if r not in ('-',)):
+        sys.exit(f'ERROR no drawings in {a.folder} - nothing written')
+    os.makedirs(pdir, exist_ok=True)
     print(f'=== inventory: {len(inv)} files in {a.folder}')
     for p, kind, n, reader, note in inv:
         print(f"  {os.path.relpath(p, a.folder):45} {kind:28} {n if n else '':>3}  -> {reader} {note}")

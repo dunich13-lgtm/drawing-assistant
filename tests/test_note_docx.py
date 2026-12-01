@@ -20,7 +20,10 @@ def test_facts_filled_missing_marked_conflict_listed():
             dict(fact='investor', value='ОБЩИНА X', status='PDF only', confidence='high', sources=['note p.1']),
             dict(fact='height, m', status='conflict', confidence='please check',
                  dwg=dict(value=19.9, source='facades'), pdf=dict(value=20.4, source='note p.4')),
-        ], floors=[])
+        ], floors=[], design=dict(
+            legend=[['ТОПЛОИЗОЛАЦИЯ ФАСАДНИ СТЕНИ - EPS d = 15 cm', 'plan p.2']], details=[['ТОПЛОИЗОЛИРАНЕ ПО ВЪНШНИ СТЕНИ', 'detail p.15']],
+            layers=[], materials=[['силиконова мазилка цвят по мостра', 'facade p.14']],
+            joinery=[dict(kind='windows', types=['П1', 'П2'], description='PVC дограма U=1,20W/m2K', source='schedule')]))
         json.dump(M, open(os.path.join(pdir, 'merged_facts.json'), 'w', encoding='utf-8'), ensure_ascii=False)
         json.dump(dict(pages=[]), open(os.path.join(pdir, 'pdf_facts.json'), 'w', encoding='utf-8'))
         path, found, missing, checks = N.build(project, dict(company='ОФИС', designer='арх. Х'))
@@ -31,6 +34,9 @@ def test_facts_filled_missing_marked_conflict_listed():
         text = '\n'.join(p.text for p in d.paragraphs)
         assert 'ВЪЗЛОЖИТЕЛ: ОБЩИНА X' in text and 'height, m: DWG 19.9' in text and 'DWG text; note p.4' in text
         assert 'Височина на сградата' in missing and len(checks) == 1
+        assert 'Топлоизолация фасадни стени - EPS d = 15 cm;' in text and 'П1, П2: PVC дограма U=1,20W/m2K;' in text
+        assert 'Силиконова мазилка цвят по мостра;' in text
+        assert text.count(N.DRAFT) >= 4                                 # every drafted paragraph is marked
     finally:
         shutil.rmtree(pdir, ignore_errors=True)
 

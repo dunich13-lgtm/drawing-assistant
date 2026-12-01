@@ -115,6 +115,98 @@ def value_of(r):
     return str(v), r.get('sources', [])
 
 
+def sentence(x):
+    """Upper-case drawing text as a sentence: first letter capital, Cyrillic words lower case, EPS / XPS / U= kept."""
+    words = []
+    for w in x.split(' '):
+        keep = re.fullmatch(r'[A-Z]{2,}\d*|U=.*|EI\d+|[A-Z]\d+', w) or re.search(r'\d', w)
+        words.append(w if keep else w.lower())
+    s = ' '.join(words).strip()
+    return s[:1].upper() + s[1:]
+
+
+def draft_paragraph(doc, text, sources, S):
+    """One drafted paragraph: the draft mark first, then the text, then its sources."""
+    p = doc.add_paragraph()
+    run(p, DRAFT + ' ', mark=True, size=10)
+    run(p, text)
+    for s in dict.fromkeys(sources):
+        run(p, S.ref(s), size=9, sup=True)
+    return p
+
+
+def bullet(doc, text, source, S):
+    p = doc.add_paragraph(style='List Bullet')
+    run(p, text)
+    run(p, S.ref(source), size=9, sup=True)
+
+
+def draft_prose(doc, M, fact, S, P):
+    """Spec 003 D2 / NIN-26: the prose sections drafted ONLY from what the drawings and documents say, every paragraph
+    marked as a draft with its sources; what the drawings do not show stays a marked gap."""
+    D = M.get('design', {})
+    # --- description: from the facts
+    run(doc.add_paragraph(), 'Описание на сградата:', bold=True)
+    parts, srcs = [], []
+    for names, tmpl in ((['address (documents)', 'address (streets)'], 'Сградата се намира на адрес {}.'),
+                        (['year built'], 'Въведена е в експлоатация през {} г.'),
+                        (['floors (as written)'], 'Брой етажи: {}.'),
+                        (['sections / entrances'], 'Секции / входове: {}.'),
+                        (['separate units (самостоятелни обекти)', 'apartments'], 'В сградата има общо {} самостоятелни обекта.'),
+                        (['height, m'], 'Височината на сградата е {} м.')):
+        v = fact(names)
+        if v:
+            parts.append(tmpl.format(v[0]))
+            srcs += v[1]
+    levels = sorted({p['facts']['level']['value'] for p in P['pages'] if p['kind'] == 'plan' and 'level' in p['facts']})
+    if levels:
+        parts.append('Етажите са на коти ' + ', '.join(f'{x:+.2f}'.replace('+0.00', '±0.00') for x in levels) + '.')
+        srcs.append('plan titles (PDF)')
+    if parts:
+        draft_paragraph(doc, ' '.join(parts), srcs, S)
+    run(doc.add_paragraph(), f'{DRAFT} Конструкция, покрив, инсталации: не се виждат от чертежите - попълват се от '
+                             'обследването / техническия паспорт.', mark=True)
+
+    # --- condition: not in drawings
+    run(doc.add_paragraph(), 'Състояние на сградата:', bold=True)
+    leg = [x for x, _ in D.get('legend', [])]
+    p = doc.add_paragraph()
+    run(p, f'{DRAFT} Състоянието не се вижда от чертежите - попълва се от огледа / обследването за ЕЕ.', mark=True)
+    if any('ЗАСНЕМАНЕ' in x for x in leg):
+        src = next(s for x, s in D['legend'] if 'ЗАСНЕМАНЕ' in x)
+        draft_paragraph(doc, 'На плановете е отбелязана съществуващата дограма (по заснемане) и новата дограма.', [src], S)
+
+    # --- design solution: legend, details, joinery
+    run(doc.add_paragraph(), 'Проектно решение:', bold=True)
+    ins = [(x, s) for x, s in D.get('legend', []) if re.search(r'd\s*=|ИЗОЛАЦ', x)]
+    if ins:
+        draft_paragraph(doc, 'Проектът предвижда следните топлоизолационни мерки (по легендата на плановете):', [], S)
+        for x, s in ins:
+            bullet(doc, sentence(x) + ';', s, S)
+    if D.get('details'):
+        draft_paragraph(doc, 'Изпълнението е показано в детайлите:', [], S)
+        for x, s in D['details']:
+            bullet(doc, sentence(x) + ';', s, S)
+    if D.get('joinery'):
+        draft_paragraph(doc, 'Новата дограма и вратите (по спецификациите):', [], S)
+        for j in D['joinery']:
+            bullet(doc, f"{', '.join(j['types'])}: {j['description']};", j['source'], S)
+    if not (ins or D.get('details') or D.get('joinery')):
+        run(doc.add_paragraph(), f'{DRAFT} Чертежите не показват мерки - попълва се от проектанта.', mark=True)
+    run(doc.add_paragraph(), f'{DRAFT} Мерки по други части (напр. ОВК, ВиК, електро - слънчеви колектори, осветление) '
+                             'не се виждат от архитектурните чертежи - попълват се от проектанта.', mark=True)
+
+    # --- materials and colours
+    run(doc.add_paragraph(), 'Материали и цветово решение:', bold=True)
+    mats = D.get('materials', []) + [(x, s) for x, s in D.get('legend', []) if re.search(r'МАЗИЛКА', x) and (x, s) not in D.get('materials', [])]
+    if mats:
+        draft_paragraph(doc, 'Фасадните покрития (по чертежите):', [], S)
+        for x, s in mats:
+            bullet(doc, sentence(x) + ';', s, S)
+    else:
+        run(doc.add_paragraph(), f'{DRAFT} Чертежите не показват материали и цветове - попълва се от проектанта.', mark=True)
+
+
 def build(project, office):
     pdir = os.path.join(ROOT, 'data', project)
     M = json.load(open(os.path.join(pdir, 'merged_facts.json'), encoding='utf-8'))
@@ -206,9 +298,7 @@ def build(project, office):
         else:
             run(c[1].paragraphs[0], MISSING, mark=True)
 
-    for h in PROSE:
-        run(doc.add_paragraph(), h + ':', bold=True)
-        run(doc.add_paragraph(), f'{DRAFT} - текстът се изготвя от чертежите, детайлите и спецификациите (NIN-26).', mark=True)
+    draft_prose(doc, M, fact, S, P)
     p = doc.add_paragraph()
     run(p, f"Изготвил: …………………………………………….   {office.get('designer', '')}", size=11)
 

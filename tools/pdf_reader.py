@@ -379,10 +379,85 @@ def schedule(pg):
                     size = [int(a[4]), int(b[4])]                  # width (written along) x height
         if per and sum(per.values()) != cnt(tot[0][4]):
             flags.append(f"{mk[4]}: columns add up to {sum(per.values())}, total says {cnt(tot[0][4])}")
+        desc_h = next((w for w in W if w[4].upper().startswith('ОПИСАНИЕ')), None)
+        desc = ''
+        if desc_h:                                           # the description column, in reading order
+            dw = sorted([w for w in band if w[0] >= desc_h[0] - 25], key=lambda w: (round(w[1] / 4), w[0]))
+            desc = ' '.join(w[4] for w in dw).strip()
         rows.append(dict(type=mk[4], total=cnt(tot[0][4]), per_column=per, unit_area_m2=ua,
-                         total_area_m2=float(ta) if ta and re.fullmatch(r'\d+\.\d+', ta) else None, size_cm=size))
+                         total_area_m2=float(ta) if ta and re.fullmatch(r'\d+\.\d+', ta) else None, size_cm=size,
+                         description=desc))
     return dict(kind=kind, rows=rows, flags=flags) if rows else None
 
+
+MEASURE_TITLE = re.compile(r'ТОПЛОИЗОЛ|ТОПОЛОИЗОЛ|ДЕТАЙЛ|ХИДРОИЗОЛ|ДОГРАМА|МАЗИЛКА|ОБРЪЩАНЕ|ЦОКЪЛ|КОРНИЗ|ТЕРМОПАНЕЛ')
+MATERIAL = re.compile(r'цвят|RAL\s*\d|NCS|по мостра', re.I)
+THICK = re.compile(r'(EPS|XPS|БПС|ЕПС|вата|термопанел|мембрана|мазилка)[^;]{0,60}?\d+([.,]\d+)?\s*(см|cm|мм|mm)\b', re.I)
+
+
+def _joined(lines):
+    """Text lines in reading order, a line ending with '-' or followed by a lower-case continuation right under it joined."""
+    out = []
+    for t in sorted(lines, key=lambda t: (round(t[1][1]), t[1][0])):
+        x = re.sub(r'\s+', ' ', t[0]).strip()
+        if out and abs(out[-1][1][0] - t[1][0]) < 40 and 0 < t[1][1] - out[-1][1][1] < 12 and (
+                out[-1][0].endswith('-') or (x[:1].isdigit() and not out[-1][0][-1:].isdigit())):
+            out[-1] = (out[-1][0].rstrip('- ') + ' - ' + x if out[-1][0].endswith('-') else out[-1][0] + ' ' + x, t[1])
+        else:
+            out.append((x, t[1]))
+    return out
+
+
+def design_notes(pg, texts):
+    """What a sheet says about the design (for the note's drafted prose, spec 003 D2), without guessing which callout
+    belongs to which drawing:
+    - details: the detail titles (upper case; a title running over two lines is joined);
+    - layers: every line naming a material with a thickness (EPS 15 см, кам. вата 20 cm, XPS 2 см ...);
+    - legend: the legend's upper-case lines with their thickness ('... - EPS d = 15 cm');
+    - materials: finish and colour lines ('силиконова мазилка цвят по мостра', RAL / NCS)."""
+    tl = [t for t in texts if t[3] == 'text']
+    out = dict(details=[], layers=[], legend=[], materials=[])
+    titles = []
+    for t in sorted([t for t in tl if t[0].isupper() and len(t[0].strip()) > 6], key=lambda t: (round(t[1][1]), t[1][0])):
+        x = re.sub(r'\s+', ' ', t[0]).strip()
+        if titles and abs(titles[-1][1][0] - t[1][0]) < 40 and 0 < t[1][1] - titles[-1][1][1] < 8:
+            titles[-1] = (titles[-1][0] + ' ' + x, t[1])
+        else:
+            titles.append((x, t[1]))
+    leg = [t for t in tl if t[0].strip().upper().startswith('ЛЕГЕНДА')]
+    for x, bb in titles:
+        if not MEASURE_TITLE.search(x) or re.search(r'НАИМЕНОВАНИЕ|ЛЕГЕНДА|ЗАБЕЛЕЖКА', x):
+            continue
+        if leg and abs(bb[0] - leg[0][1][0]) < 100 and abs(bb[1] - leg[0][1][1]) < 90:
+            continue                                             # legend lines are read below
+        if re.search(r'ТОПЛОИЗОЛИРАНЕ|ДЕТАЙЛ|ВРЪЗКА', x) and not re.fullmatch(r'ДЕТАЙЛ\s*\d+', x):
+            out['details'].append(x)
+    for x, _ in _joined(tl):
+        m = THICK.search(x)
+        if m and len(x) < 120:
+            out['layers'].append(x.strip(' -'))
+    if leg:
+        L = leg[0][1]
+        near = [t for t in tl if abs(t[1][0] - L[0]) < 100 and -5 < t[1][1] - L[1] < 90 and t is not leg[0]
+                and (t[0].isupper() or re.search(r'EPS|XPS|вата|d\s*=', t[0]))]
+        items = []
+        for x, _ in _joined(near):
+            x = re.sub(r'\s+\d{2,4}\b(?!\s*(cm|см|mm))|\bпп\b', '', x).strip(' -')
+            if items and not re.search(r'd\s*=|МАЗИЛКА|ДОГРАМА', items[-1]) and not MEASURE_TITLE.search(x.split(' ')[0]):
+                items[-1] = items[-1] + ' ' + x                  # a legend line wrapped onto the next line
+            elif MEASURE_TITLE.search(x.upper()) and x.isupper() or re.search(r'd\s*=', x):
+                items.append(x)
+        out['legend'] = items
+    out['materials'] = [t[0].strip() for t in tl if MATERIAL.search(t[0]) and len(t[0]) < 120]
+    key = lambda x: re.sub(r'[\s.\-]+', '', x.lower().replace('топлоизоалция', 'топлоизолация').replace('нова', ''))
+    for k in out:
+        seen, keep = set(), []
+        for x in out[k]:
+            if key(x) not in seen:
+                seen.add(key(x))
+                keep.append(x)
+        out[k] = keep
+    return out if any(out.values()) else None
 
 def scan_page(path, i, size_mm, reading):
     """A scanned page: its facts are what the AI reader saw (tools/scan_reader.py -> scan_readings.json), every
@@ -545,6 +620,10 @@ def read_page(path, i, pg, scale_answer, readings=None):
         dfacts = document_facts(pg.get_text())
         if dfacts:
             F['document_facts'] = dict(value=dfacts, source=src('the text of the document (label + value)'), confidence='high')
+    dn = design_notes(pg, texts) if kind != 'document' else None
+    if dn:
+        F['design_notes'] = dict(value=dn, source=src('detail titles + layers, legend, finish / colour notes'),
+                                 confidence='high')
     # building data table (any sheet)
     blob = ' '.join(t[0] for t in texts)
     data = {}

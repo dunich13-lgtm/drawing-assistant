@@ -60,6 +60,14 @@ def test_stops_for_unread_scan_and_missing_scale():
         shutil.rmtree(pdir, ignore_errors=True)
 
 
+def test_missing_folder_writes_nothing():
+    project = '_test_project_facts_missing'
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'project_facts.py'), project, os.path.join(tempfile.gettempdir(), 'no_such_folder_x')],
+                       capture_output=True, text=True, encoding='utf-8')
+    assert r.returncode != 0 and 'nothing written' in (r.stdout + r.stderr)
+    assert not os.path.exists(os.path.join(ROOT, 'data', project))
+
+
 if __name__ == '__main__':
     for n, f in list(globals().items()):
         if n.startswith('test_'):
