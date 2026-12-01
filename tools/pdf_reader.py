@@ -297,7 +297,7 @@ def document_facts(text):
             if k in ('investor', 'discipline', 'phase'):    # 'LABEL: value' on one line
                 v = v.split('\n')[0]
         v = re.sub(r'\s+', ' ', v).strip(' :;-–')
-        if not v or len(v) > 200:
+        if not v or len(v) > (400 if k == 'object_name' else 200):
             continue
         if k in DOC_NUMBER:
             m = re.search(r'(\d[\d\s]*(?:[.,]\d+)?)\s*(?:' + DOC_NUMBER[k] + ')', v)
