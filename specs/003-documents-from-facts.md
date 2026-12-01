@@ -46,4 +46,13 @@ New design decisions (Claude drafts what the drawings show, the architect decide
 - The КС position → quantity rules: confirm with the user once the first list is read.
 
 ## Linear
-Project "Drawing assistant" — tickets: TODO (after the user reads this spec)
+Project "Drawing assistant", team Nino (created 2026-12-01):
+
+| Ticket | What | Blocked by |
+|---|---|---|
+| NIN-25 | Explanatory note (.docx) from the facts (R1) | - |
+| NIN-26 | Drafted prose for the note from the drawings (R1, D2) | NIN-25 |
+| NIN-27 | Door and window schedules (Excel) from Revit, checked against the drawings (R2) | - |
+| NIN-28 | КС positions and quantity rules (R3), rules OK'd by the user | - |
+| NIN-29 | КС quantities from the Revit model (Excel) (R3) | NIN-28 |
+| NIN-30 | /project-documents command + acceptance on Benkovski (R4) | NIN-25, 26, 27, 29 |
