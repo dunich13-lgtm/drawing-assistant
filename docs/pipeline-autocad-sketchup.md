@@ -22,14 +22,16 @@ only for what the drawing can't tell, and reports. The sections below are the ma
 | Needed | Status (checked 2026-12-02) |
 |---|---|
 | AutoCAD 2021 or newer (COM + `open ... "utf8"` in LISP) | **AutoCAD 2026** (25.1) - the tools reach whichever AutoCAD runs (ProgID `AutoCAD.Application`): don't run 2022 and 2026 at the same time. SECURELOAD=1 does not matter: LISP is sent inline, never loaded from a file |
-| SketchUp with Ruby console | **SketchUp 2026** (26.2, Ruby 3.2.2): bridge + all builders load; load the bridge once per SketchUp session |
+| SketchUp with Ruby console | **SketchUp 2026** (26.2, Ruby 3.2.2): bridge + all builders load; the bridge starts with SketchUp (Plugins loader) |
 | Revit (Path 1, EE builder via the Revit MCP) | **Revit 2026** |
 | Python 3 (stdlib only for the core tools) | Python 3.12 |
 | Windows PowerShell 5.1 | yes |
 
-1. **Bridge (every new SketchUp session).** SketchUp → Extensions › Developer › Ruby Console:
-   `load 'C:/Users/Nino/Drawing assistant/tools/sketchup/su_bridge.rb'`
-   Done when `bridge/outbox/_bridge_started.out` appears. Then
+1. **Bridge: starts by itself.** `tools/sketchup/drawing_assistant_bridge.rb` is installed in SketchUp 2026's Plugins
+   folder (`%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\`): every time SketchUp opens it loads the bridge
+   (2 s after start; never twice). To turn it off, delete that copy. By hand, if ever needed: Extensions › Developer ›
+   Ruby Console → `load 'C:/Users/Nino/Drawing assistant/tools/sketchup/su_bridge.rb'`.
+   Running when `bridge/outbox/_bridge_started.out` is fresh. Then
    `tools\sketchup\su_query.ps1 -Code 'Sketchup.version'` answers `OK`.
 2. **AutoCAD reachability.** Open the drawing, then run `tools\acad\acad_list_docs.ps1`.
    Done when it lists the drawing. "AutoCAD is busy" = the user is in a command: ask them to finish

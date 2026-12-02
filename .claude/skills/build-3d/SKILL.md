@@ -13,9 +13,10 @@ Full reference: `docs/pipeline-autocad-sketchup.md`. Spec: `specs/002-autocad-to
   Existing projects live in `data/<project>/` (setup answers are reused; nothing is asked twice).
 - AutoCAD open with the plan (and any separate section DWGs): `tools\acad\acad_list_docs.ps1`.
   Several unrelated drawings open → ask which belong, pass `-DocNames`.
-- SketchUp open with the bridge: `tools\sketchup\su_query.ps1 -Code 'Sketchup.version'` must answer OK.
-  If not, tell the user exactly: Extensions › Developer › Ruby Console →
-  `load 'C:/Users/Nino/Drawing assistant/tools/sketchup/su_bridge.rb'`. A new project → suggest File › New first.
+- SketchUp open: the bridge starts by itself with SketchUp (Plugins loader `drawing_assistant_bridge.rb`).
+  `tools\sketchup\su_query.ps1 -Code 'Sketchup.version'` must answer OK. If not: SketchUp is closed or stuck in a
+  dialog - ask the user to open it / close the dialog (only if the loader was removed: Extensions › Developer › Ruby
+  Console → `load 'C:/Users/Nino/Drawing assistant/tools/sketchup/su_bridge.rb'`). A new project → suggest File › New first.
 
 ## 1. Run
 ```powershell
