@@ -19,10 +19,11 @@ only for what the drawing can't tell, and reports. The sections below are the ma
 
 ## Setup on this PC
 
-| Needed | Status (checked 2026-11-27) |
+| Needed | Status (checked 2026-12-02) |
 |---|---|
-| AutoCAD 2021 or newer (COM + `open ... "utf8"` in LISP) | AutoCAD 2022 installed |
-| SketchUp with Ruby console | SketchUp 2026 installed |
+| AutoCAD 2021 or newer (COM + `open ... "utf8"` in LISP) | **AutoCAD 2026** (25.1) - the tools reach whichever AutoCAD runs (ProgID `AutoCAD.Application`): don't run 2022 and 2026 at the same time. SECURELOAD=1 does not matter: LISP is sent inline, never loaded from a file |
+| SketchUp with Ruby console | **SketchUp 2026** (26.2, Ruby 3.2.2): bridge + all builders load; load the bridge once per SketchUp session |
+| Revit (Path 1, EE builder via the Revit MCP) | **Revit 2026** |
 | Python 3 (stdlib only for the core tools) | Python 3.12 |
 | Windows PowerShell 5.1 | yes |
 
