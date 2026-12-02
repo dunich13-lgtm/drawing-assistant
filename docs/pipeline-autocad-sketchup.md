@@ -37,6 +37,21 @@ only for what the drawing can't tell, and reports. The sections below are the ma
    Done when it lists the drawing. "AutoCAD is busy" = the user is in a command: ask them to finish
    or press Esc. Never retry in a loop.
 
+## Editing on request: `tools/acad/acad_edit.ps1` (the only tool that changes a drawing)
+Outside the pipeline, simple edits the user asks for in a prompt. One file holds every command and rule.
+```powershell
+& toolscadcad_edit.ps1 -Status                                          # open drawings, unsaved changes
+& toolscadcad_edit.ps1 -Selection                                       # what the user selected
+& toolscadcad_edit.ps1 -Command '_.STRETCH _C 9990,-10 10010,10  0,0 5000,0 '   # any command, exact values
+& toolscadcad_edit.ps1 -Lisp '(command "_.MOVE" (handent "7C") "" "0,0" "0,1200")'
+& toolscadcad_edit.ps1 -Undo                                            # take back the last change
+```
+- The command is sent exactly as typed: a space / newline is Enter, so the text must end the command itself
+  (`'_.LINE 0,0 100,0  '`). No extra Enter is added - on an empty prompt it would repeat the last command.
+- One change = one undo step; it never saves, closes or exports (refused); it reports objects before / after and new
+  objects. A command still waiting for input -> "WAITING": the user presses Esc, `-Undo` removes any part done.
+- Tested 2026-12-02 on AutoCAD 2026 (a scratch drawing): line, stretch 5 m, undo, QSAVE / vla-save refused.
+
 ## Reading the DWG: two channels (both read-only)
 
 | Channel | Use for | Tools |

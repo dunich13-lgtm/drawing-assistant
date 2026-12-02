@@ -19,7 +19,16 @@ This folder holds the И4 course work (source: maitapp.com/i4/programa/day0/).
   contains, asks only what it can't, builds, verifies, reports. Projects so far: `venelin_r4`, `harmanli`, `benkovski`.
 - **Path 2: AutoCAD drawing → SketchUp (visual model only).** Read `docs/pipeline-autocad-sketchup.md`
   before any AutoCAD or SketchUp work. Tools in `tools/acad/`, `tools/sketchup/`, `tools/*.py`.
-- AutoCAD: READ-ONLY, never modify or save a DWG. If AutoCAD is busy, ask the user to press Esc; don't retry in a loop.
+- AutoCAD, two rules:
+  - **The pipeline is READ-ONLY** (`/build-3d`, `/project-facts`, `/project-documents`, every reader in `tools/acad/`):
+    never modify or save a DWG.
+  - **Edits only on the user's request, only through `tools/acad/acad_edit.ps1`** (the one edit tool - new commands and
+    rules go into that file): simple, clearly described changes (move, stretch, copy, rotate, offset, draw a line ...)
+    in the drawing the user names. One undo step per change; Claude NEVER saves, closes or exports (the script refuses
+    it). Ask first for anything bigger or unclear (deleting many objects, editing blocks, layers, xrefs). Tell the user
+    what changed. A drawing edited this way has unsaved changes: before running the pipeline on it, the user undoes or saves.
+- AutoCAD is reached over COM (no bridge): what is open = `tools\acad\acad_edit.ps1 -Status`. If AutoCAD is busy,
+  ask the user to press Esc; don't retry in a loop.
 - SketchUp: changes only through re-runnable builders (`su_build_base.rb`); don't save the model unless asked.
 - `data/`, `views/`, `bridge/` hold client project data: gitignored, never commit or upload them.
 

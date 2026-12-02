@@ -1,5 +1,6 @@
 # Shared helpers for the AutoCAD readers. Dot-source it:  . (Join-Path $PSScriptRoot 'AcadCommon.ps1')
 # Everything here is READ-ONLY towards the drawing. Works with AutoCAD 2021+ (COM ProgID 'AutoCAD.Application').
+# The one tool that changes drawings (on the user's request only) is acad_edit.ps1; it uses these helpers too.
 # Keep this file ASCII-only (Windows PowerShell 5.1 reads BOM-less files as ANSI).
 
 $script:Ci = [Globalization.CultureInfo]::InvariantCulture
